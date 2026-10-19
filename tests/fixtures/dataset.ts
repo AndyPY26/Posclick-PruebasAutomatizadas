@@ -51,28 +51,78 @@ export const SKU_POOL = [
   'Y10977', 'Y11126', 'Y12553', 'Y12566', 'Y12567', 'Y12570', 'Y12577', 'Y12578',
 ] as const;
 
-export const CEDULA_POOL = [
-  // Pool original
-  '******2151', '******1438', '******4976', '******0208', '******2339', '******0863',
-  '******7126', '******8160', '******1148', '******2020', '******2859', '******5226',
-  '******6118', '******4142', '******1197', '******3249', '******7074', '******5334',
-  '******8874', '******2827', '******8669', '******1810', '******7223', '******1452',
-  // CLUB PYCCA - CREDITO (nuevo lote con cupo real)
-  '******4432', '******8760', '******4028', '******4652', '******8337', '******0701',
-  '******7928', '******3472', '******3622',
-] as const;
+/* ----------------------------------------------------------------------------
+ * Datos sensibles: se leen del `.env` (ver `.env.example`), nunca del código.
+ * `playwright.config.ts` carga el `.env` con dotenv antes de correr la suite.
+ * Las lecturas son perezosas (getters): una variable que falta solo rompe el
+ * caso que la usa, con un mensaje que dice exactamente qué agregar.
+ * --------------------------------------------------------------------------*/
+
+function envRequerida(nombre: string): string {
+  const valor = process.env[nombre]?.trim();
+  if (!valor) {
+    throw new Error(
+      `Falta la variable ${nombre} en el .env. Copia .env.example a .env y complétala.`,
+    );
+  }
+  return valor;
+}
+
+function envOpcional(nombre: string, porDefecto: string): string {
+  return process.env[nombre]?.trim() || porDefecto;
+}
+
+/** Cédulas de clientes de prueba (CLUB PYCCA), separadas por coma en E2E_CEDULA_POOL. */
+export function cedulaPool(): string[] {
+  const pool = envRequerida('E2E_CEDULA_POOL')
+    .split(',')
+    .map((c) => c.trim())
+    .filter(Boolean);
+  if (pool.length === 0) throw new Error('E2E_CEDULA_POOL no tiene cédulas.');
+  return pool;
+}
+
+/** Centro POS para el que está armado el dataset; globalSetup lo valida. */
+export function centroEsperado(): string {
+  return envOpcional('E2E_CENTRO_ESPERADO', '004-150');
+}
 
 export const CREDENCIALES = {
-  sso: { email: '<E2E_SSO_EMAIL>', password: '<E2E_SSO_PASSWORD>' },
-  /** Trama tal como la emite el lector de banda magnética. */
-  supervisor: {
-    trama: '%<E2E_SUPERVISOR_TRAMA>',
-    clave: '<E2E_SUPERVISOR_CLAVE>',
-    nombre: '<NOMBRE SUPERVISOR>',
+  sso: {
+    get email() {
+      return envRequerida('E2E_SSO_EMAIL');
+    },
+    get password() {
+      return envRequerida('E2E_SSO_PASSWORD');
+    },
   },
-  codigoVendedor: '<E2E_CODIGO_VENDEDOR>',
-  ofertaEspecial: { cedula: '******1169', cupon: 'B****' },
-} as const;
+  /** Autorización de supervisor (entrega de caja, entrega futura, reimpresión). */
+  supervisor: {
+    /** Trama tal como la emite el lector de banda magnética (con el `%` inicial). */
+    get trama() {
+      return envRequerida('E2E_SUPERVISOR_TRAMA');
+    },
+    get clave() {
+      return envRequerida('E2E_SUPERVISOR_CLAVE');
+    },
+    /** Por defecto, el tercer campo de la trama (`%tarjeta;id;NOMBRE`). */
+    get nombre() {
+      return envOpcional('E2E_SUPERVISOR_NOMBRE', this.trama.split(';')[2] ?? '');
+    },
+  },
+  get codigoVendedor() {
+    return envRequerida('E2E_CODIGO_VENDEDOR');
+  },
+  /** Solo la usa el Caso 2; si la oferta vence, basta actualizar el .env. */
+  ofertaEspecial: {
+    get cedula() {
+      return envRequerida('E2E_OFERTA_CEDULA');
+    },
+    get cupon() {
+      return envRequerida('E2E_OFERTA_CUPON');
+    },
+  },
+};
 
 export type ItemCarrito = { sku: string; cantidad: number };
 
@@ -86,7 +136,7 @@ export function generarCarrito(min = 10, max = 12): ItemCarrito[] {
 }
 
 export function tomarCedulas(n: number): string[] {
-  return [...CEDULA_POOL].sort(() => Math.random() - 0.5).slice(0, n);
+  return cedulaPool().sort(() => Math.random() - 0.5).slice(0, n);
 }
 
 export function generarImei(): string {
