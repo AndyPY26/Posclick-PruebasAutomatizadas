@@ -3,6 +3,8 @@
 Sincroniza este repo con pos4-dev:/home/sistemas/POS4/pycca-dockerized-solution/e2e
 Usa tar sobre ssh (equivalente funcional a rsync para sobrescribir archivos cambiados/nuevos).
 No borra archivos que ya no existan localmente.
+El .env SI se copia (el servidor lo necesita para correr la suite); la
+configuracion local de Claude (.claude/settings.local.json) no.
 
 Uso:
     .\sync.ps1              # sincroniza
@@ -25,8 +27,8 @@ $excludes = @(
     '--exclude=test-results',
     '--exclude=.playwright-mcp',
     '--exclude=.DS_Store',
-    '--exclude=sync.ps1',
-    '--exclude=sync.bat'
+    '--exclude=.claude/settings.local.json',
+    '--exclude=sync.ps1'
 )
 
 if ($DryRun) {
