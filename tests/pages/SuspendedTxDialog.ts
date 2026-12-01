@@ -1,4 +1,5 @@
 import { Page, expect } from '@playwright/test';
+import { clickJs } from '../support/dom';
 
 /**
  * Modal "Transacciones suspendidas" (FE 1.13.0).
@@ -37,11 +38,11 @@ export class SuspendedTxDialog {
   }
 
   async seleccionarPrimera(): Promise<void> {
-    await this.radios.first().evaluate((el: HTMLElement) => el.click());
+    await clickJs(this.radios.first());
   }
 
   async recuperar(): Promise<void> {
-    await this.recuperarBtn.first().evaluate((el: HTMLElement) => el.click());
+    await clickJs(this.recuperarBtn.first());
     await this.page.waitForTimeout(3_500);
   }
 

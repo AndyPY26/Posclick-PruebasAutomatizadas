@@ -1,4 +1,5 @@
 import { Page } from '@playwright/test';
+import { visibleEn } from '../support/dom';
 import { SupervisorAuthDialog } from './SupervisorAuthDialog';
 
 /** Pantalla "Historial de impresión" (/print-history). */
@@ -34,10 +35,7 @@ export class PrintHistoryPage {
 
   async imprimirConAutorizacion(): Promise<void> {
     await this.imprimirBtn.click();
-    const aviso = this.sinDocumentos
-      .waitFor({ state: 'visible', timeout: 30_000 })
-      .then(() => true)
-      .catch(() => false);
+    const aviso = visibleEn(this.sinDocumentos, 30_000);
     const auth = new SupervisorAuthDialog(this.page);
     await auth.autorizar();
     this.sinDocumentosVisto = await aviso;
