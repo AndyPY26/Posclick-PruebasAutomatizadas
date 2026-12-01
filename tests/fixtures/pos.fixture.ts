@@ -2,7 +2,7 @@ import { test as base, Page } from '@playwright/test';
 import { LoginPage } from '../pages/LoginPage';
 import { DashboardPage } from '../pages/DashboardPage';
 import { InvoicePage } from '../pages/InvoicePage';
-import { mockImpresion } from './dataset';
+import { mockImpresion } from '../support/dom';
 
 /**
  * Fixtures de Playwright para la suite POSCLICK.

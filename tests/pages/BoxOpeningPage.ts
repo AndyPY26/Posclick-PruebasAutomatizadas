@@ -1,4 +1,5 @@
 import { Page } from '@playwright/test';
+import { clickJs, neutralizarOverlays } from '../support/dom';
 import { SupervisorAuthDialog } from './SupervisorAuthDialog';
 
 /**
@@ -28,17 +29,6 @@ export class BoxOpeningPage {
     await this.aperturarBtn.waitFor({ state: 'visible', timeout: 20_000 });
   }
 
-  /** Neutraliza visualmente máscaras y wrappers que capturen pointer events. */
-  private async neutralizarOverlays(): Promise<void> {
-    await this.page.evaluate(() => {
-      document
-        .querySelectorAll<HTMLElement>(
-          '.p-dialog-mask, .p-overlay-mask, lib-pending-orphan-payments, #loader-custom-overlay',
-        )
-        .forEach((el) => (el.style.pointerEvents = 'none'));
-    });
-  }
-
   /**
    * Si hay modal "Pagos pendientes sin facturar", reversa los pagos huérfanos.
    * Sin esto, el backend rechaza /pos/v1/open con 400 "Caja tiene transacciones
@@ -54,10 +44,7 @@ export class BoxOpeningPage {
   private async reversarPagosHuerfanosSiAplica(): Promise<void> {
     const modal = this.page.locator('text=Pagos pendientes sin facturar');
     if (!(await modal.isVisible().catch(() => false))) return;
-    await this.reversarBtn
-      .first()
-      .evaluate((el: HTMLElement) => el.click())
-      .catch(async () => this.reversarBtn.first().click({ force: true }));
+    await clickJs(this.reversarBtn.first()).catch(async () => this.reversarBtn.first().click({ force: true }));
     await this.page.waitForTimeout(3_000);
     await this.autorizarSupervisorSiAplica();
     await this.page.waitForTimeout(5_000);
@@ -70,31 +57,20 @@ export class BoxOpeningPage {
    */
   private async procesarEntregaPendienteSiAplica(): Promise<void> {
     if (!(await this.irEntregaBtn.isVisible().catch(() => false))) return;
-    await this.irEntregaBtn
-      .evaluate((el: HTMLElement) => el.click())
-      .catch(async () => this.irEntregaBtn.click({ force: true }));
+    await clickJs(this.irEntregaBtn).catch(async () => this.irEntregaBtn.click({ force: true }));
     await this.page.waitForURL(/box-delivery/, { timeout: 30_000 });
     await this.page.waitForTimeout(5_000);
     // Neutralizar overlays residuales en /box-delivery (modal Sincronización,
     // avisos, loaders) antes de clickear Procesar.
-    await this.page.evaluate(() => {
-      document
-        .querySelectorAll<HTMLElement>(
-          '.p-dialog-mask, .p-overlay-mask, lib-pending-orphan-payments, #loader-custom-overlay',
-        )
-        .forEach((el) => (el.style.pointerEvents = 'none'));
-    });
-    await this.procesarBtn
-      .first()
-      .evaluate((el: HTMLElement) => el.click())
-      .catch(async () => this.procesarBtn.first().click({ force: true }));
+    await neutralizarOverlays(this.page);
+    await clickJs(this.procesarBtn.first()).catch(async () => this.procesarBtn.first().click({ force: true }));
     await this.page.waitForTimeout(3_000);
     await this.autorizarSupervisorSiAplica();
     await this.page.waitForTimeout(10_000);
     // Volver a /box-opening para intentar la apertura.
     await this.page.goto('/pos-ui/box-opening', { waitUntil: 'networkidle' });
     await this.aperturarBtn.waitFor({ state: 'visible', timeout: 20_000 });
-    await this.neutralizarOverlays();
+    await neutralizarOverlays(this.page);
   }
 
   /**
@@ -109,7 +85,7 @@ export class BoxOpeningPage {
    * Si `/open` responde 4xx, el mensaje queda en `ultimoRechazo`.
    */
   async aperturarCaja(): Promise<boolean> {
-    await this.neutralizarOverlays();
+    await neutralizarOverlays(this.page);
     await this.reversarPagosHuerfanosSiAplica();
     await this.procesarEntregaPendienteSiAplica();
     // Esperar a que el botón esté estable (Angular bindeado).
@@ -124,9 +100,7 @@ export class BoxOpeningPage {
         )
         .catch(() => null);
 
-      await this.aperturarBtn
-        .evaluate((el: HTMLElement) => el.click())
-        .catch(async () => this.aperturarBtn.click({ force: true }));
+      await clickJs(this.aperturarBtn).catch(async () => this.aperturarBtn.click({ force: true }));
 
       const resp = await respPromise;
       if (resp && resp.status() === 204) {

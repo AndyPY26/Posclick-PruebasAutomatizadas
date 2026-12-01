@@ -1,4 +1,5 @@
 import { Page, expect } from '@playwright/test';
+import { visibleEn } from '../support/dom';
 import { CREDENCIALES } from '../fixtures/dataset';
 
 /**
@@ -16,6 +17,9 @@ export class SupervisorAuthDialog {
   private readonly inputTarjeta = this.page.locator('#admin_authorization_card_scan_input');
   private readonly inputClave = this.page.locator('#admin_authorization_pass_input');
   readonly confirmar = this.page.locator('button:has-text("Confirmar")');
+  /** Errores que la app muestra si rechaza la trama o la clave (Caso 4: deben NO aparecer). */
+  readonly errorLecturaInvalida = this.page.locator('text=Lectura de tarjeta inválida');
+  readonly errorFormularioIncompleto = this.page.locator('text=Formulario incompleto');
 
   async esperarVisible(timeout = 20_000): Promise<void> {
     await expect(this.modal).toBeVisible({ timeout });
@@ -36,6 +40,12 @@ export class SupervisorAuthDialog {
       await avisoBtn.click().catch(() => undefined);
       await this.page.waitForTimeout(1_000);
     }
+    // En el ajuste de inventario (FE 1.12.0-rc.12, 2026-11-13) el POS autoriza
+    // al leer la trama y cierra el modal solo, sin pasar por "Confirmar".
+    // Verificado en trace: a los ~4 s de inyectar la clave el modal ya no está
+    // y la venta avanza a /pay. Solo se confirma si el modal sigue abierto.
+    const sigueAbierto = await visibleEn(this.confirmar.first(), 5_000);
+    if (!sigueAbierto) return;
     // force: fallback por si la overlay de PrimeNG aún intercepta pointer events.
     await this.confirmar.first().click({ force: true });
     await this.page.waitForTimeout(3_000);

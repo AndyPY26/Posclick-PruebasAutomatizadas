@@ -1,4 +1,5 @@
 import { Page, expect } from '@playwright/test';
+import { visibleEn } from '../support/dom';
 import { CREDENCIALES } from '../fixtures/dataset';
 
 /**
@@ -24,6 +25,8 @@ export class LoginPage {
   private readonly msStaySignedIn =this.page.getByRole('button', { name: /^Yes$|^S[ií]$/i });
   /** El dashboard se considera listo cuando el primer "IR" (Facturación) es visible. */
   private readonly dashboardReady = this.page.locator('button:has-text("IR")').first();
+  /** Dashboard en modo fallback: se dibujó el buscador pero sin ninguna tarjeta. */
+  private readonly dashboardVacio = this.page.getByText(/No se encontraron resultados/i);
 
   async loginSSO(): Promise<void> {
     await this.page.goto('/login', { waitUntil: 'networkidle' });
@@ -36,12 +39,37 @@ export class LoginPage {
     await this.page.waitForURL(/localhost:4200/, { timeout: 90_000 });
     // El modal "Inicio de día — Verificando actualizaciones pendientes" se cierra solo.
     await this.page.waitForTimeout(4_000);
-    const listo = await this.dashboardReady
-      .waitFor({ state: 'visible', timeout: 30_000 })
-      .then(() => true)
-      .catch(() => false);
-    if (!listo) throw new Error(await this.diagnosticoDashboard());
+    if (!(await this.esperarDashboard())) throw new Error(await this.diagnosticoDashboard());
     await expect(this.dashboardReady).toBeVisible();
+  }
+
+  /**
+   * Espera los módulos del dashboard, recargando `/` hasta 3 veces.
+   *
+   * Verificado con MCP el 2026-11-12 (FE 1.12.0-rc.12, CENTRO 004-112): en el
+   * primer render tras el login SSO el POS puede quedarse sin sesión
+   * ("[START-CONFIG] Session not ready after timeout, continuing without
+   * USER_ID"), pedir el menú sin headers y recibir MISSING_HEADERS. Entonces
+   * dibuja el dashboard en modo fallback con CERO tarjetas y el texto "No se
+   * encontraron resultados": no existe ningún "IR", así que esperar más no
+   * sirve — con 120 s fallaba igual. Un goto('/') con la sesión ya establecida
+   * lo recupera: 15 paneles, 15 "IR".
+   */
+  private async esperarDashboard(): Promise<boolean> {
+    for (let intento = 1; intento <= 3; intento++) {
+      const listo = await visibleEn(this.dashboardReady, 30_000);
+      if (listo) return true;
+      const vacio = await this.dashboardVacio.isVisible().catch(() => false);
+      console.log(
+        `[LoginPage] intento ${intento}: ` +
+          (vacio
+            ? 'dashboard SIN módulos (sesión sin USER_ID → menú MISSING_HEADERS)'
+            : 'el dashboard no pintó los módulos') +
+          (intento < 3 ? ' → recargar /' : ''),
+      );
+      if (intento < 3) await this.page.goto('/', { waitUntil: 'networkidle' });
+    }
+    return false;
   }
 
   /**
@@ -95,10 +123,7 @@ export class LoginPage {
         continue;
       }
       await this.msSignIn.first().click();
-      const rechazada = await this.msPasswordVacio
-        .waitFor({ state: 'visible', timeout: 5_000 })
-        .then(() => true)
-        .catch(() => false);
+      const rechazada = await visibleEn(this.msPasswordVacio, 5_000);
       if (!rechazada) return;
       console.log(`[LoginPage] intento ${intento}: Microsoft pidió de nuevo la contraseña → reintentar`);
     }
@@ -116,6 +141,7 @@ export class LoginPage {
   private async diagnosticoDashboard(): Promise<string> {
     const cabecera = await this.page.locator('body').innerText().catch(() => '');
     const fueraDeLinea = /Fuera de l[ií]nea/i.test(cabecera);
+    const vacio = /No se encontraron resultados/i.test(cabecera);
     const centro = /CENTRO\s+(\d{3}-\d{3})/.exec(cabecera)?.[1];
     const fe = /FE\s+(\S+)/.exec(cabecera)?.[1] ?? '?';
     const estado = [
@@ -128,7 +154,10 @@ export class LoginPage {
     const causa =
       fueraDeLinea || !centro
         ? 'Revisa el despliegue del servidor (conexión con central y caja asignada a esta IP).'
-        : 'El dashboard no mostró los módulos a tiempo; revisa si hay un modal bloqueando.';
+        : vacio
+          ? 'El dashboard quedó sin módulos tras 3 recargas (menú con MISSING_HEADERS). ' +
+            'Revisa la sesión del POS: no llegó a establecer USER_ID.'
+          : 'El dashboard no mostró los módulos a tiempo; revisa si hay un modal bloqueando.';
     return `El dashboard del POS no cargó tras el login (${estado}). ${causa}`;
   }
 }
