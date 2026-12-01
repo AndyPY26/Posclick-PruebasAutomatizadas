@@ -6,9 +6,17 @@ import dotenv from 'dotenv';
 // quiet: dotenv >= 17 imprime un aviso en cada proceso (config + workers).
 dotenv.config({ quiet: true });
 
-// La utilidad tests/utils/explorar-skus.spec.ts solo corre cuando se la
-// invoca explícitamente; los workers heredan esta variable del proceso main.
-if (process.argv.some((a) => a.includes('explorar-skus'))) process.env.E2E_EXPLORAR_SKUS = '1';
+// Las utilidades de tests/utils (p.ej. explorar-skus) son un proyecto aparte,
+// "utilidades", que solo existe si se lo pide por nombre (npm run explorar:skus
+// → --project=utilidades). Así `npx playwright test` a secas nunca las corre.
+const pideUtilidades = process.argv.some((a) => a.includes('utilidades'));
+
+const usoComun = {
+  ...devices['Desktop Chrome'],
+  // El SSO de Azure AD redirige a http://localhost:4200: el navegador
+  // DEBE correr en la misma máquina que la app (ver README de la suite).
+  launchOptions: { args: ['--no-sandbox'] },
+};
 
 /**
  * Configuración para la suite E2E de POSCLICK.
@@ -49,14 +57,7 @@ export default defineConfig({
   },
 
   projects: [
-    {
-      name: 'chromium-pos',
-      use: {
-        ...devices['Desktop Chrome'],
-        // El SSO de Azure AD redirige a http://localhost:4200: el navegador
-        // DEBE correr en la misma máquina que la app (ver README de la suite).
-        launchOptions: { args: ['--no-sandbox'] },
-      },
-    },
+    { name: 'chromium-pos', testIgnore: '**/utils/**', use: usoComun },
+    ...(pideUtilidades ? [{ name: 'utilidades', testMatch: '**/utils/**/*.spec.ts', use: usoComun }] : []),
   ],
 });

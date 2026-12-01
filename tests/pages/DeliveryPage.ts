@@ -1,5 +1,6 @@
 import { Page, expect, Locator } from '@playwright/test';
-import type { ItemCarrito } from '../fixtures/dataset';
+import { visibleEn } from '../support/dom';
+import { DATOS_FIJOS, type ItemCarrito } from '../fixtures/dataset';
 import { PersonSearchComponent } from './components/PersonSearchComponent';
 
 /**
@@ -141,7 +142,7 @@ export class DeliveryPage {
     }
 
     await this.elegirFechaEntrega();
-    await this.telefono.fill('0991234567');
+    await this.telefono.fill(DATOS_FIJOS.telefonoEntrega);
     await this.page.waitForTimeout(1_000);
   }
 
@@ -157,11 +158,7 @@ export class DeliveryPage {
     const dias = this.page.locator('span.p-datepicker-day');
     for (let intento = 1; intento <= 3; intento++) {
       await this.abrirCalendario.click();
-      const abierto = await dias
-        .first()
-        .waitFor({ state: 'visible', timeout: 5_000 })
-        .then(() => true)
-        .catch(() => false);
+      const abierto = await visibleEn(dias.first(), 5_000);
       if (!abierto) {
         console.log(`[DeliveryPage] intento ${intento}: el calendario no se abrió → reintentar`);
         await this.page.keyboard.press('Escape');
@@ -178,6 +175,17 @@ export class DeliveryPage {
       return;
     }
     throw new Error('El calendario de "Fecha de entrega" no se abrió tras 3 intentos.');
+  }
+
+  /**
+   * Intenta salir de la entrega SIN haberla configurado (Caso 4 solo valida la
+   * autorización). Tolerante a propósito: con la entrega vacía, "Continuar" puede
+   * no navegar, así que no espera /invoice (lo haría `continuar()` y fallaría).
+   * La espera fija se trasladó tal cual desde el spec; no es nueva.
+   */
+  async salirSinConfigurar(): Promise<void> {
+    await this.continuarBtn.first().click().catch(() => undefined);
+    await this.page.waitForTimeout(2_000);
   }
 
   /** Continuar → vuelve al carrito (/pos-ui/invoice). */

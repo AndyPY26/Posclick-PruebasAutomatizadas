@@ -1,8 +1,9 @@
 import { chromium, FullConfig } from '@playwright/test';
 import { LoginPage } from './tests/pages/LoginPage';
 import { DashboardPage } from './tests/pages/DashboardPage';
-import { centroEsperado, mockImpresion } from './tests/fixtures/dataset';
-import { CENTROS_DATA, CENTROS_SOPORTADOS } from './tests/fixtures/centros';
+import { centroEsperado } from './tests/fixtures/dataset';
+import { mockImpresion } from './tests/support/dom';
+import { SKU_POOL, datosCentro } from './tests/fixtures/centros';
 
 /**
  * Deja el POS en estado ejecutable antes de la suite: caja abierta y lista.
@@ -35,7 +36,7 @@ export default async function globalSetup(config: FullConfig): Promise<void> {
 
 /**
  * Modo estricto (E2E_CENTRO_ESPERADO con valor): el POS debe estar en ese centro.
- * Modo automático (vacío): vale cualquier centro que tenga datos en centros.ts.
+ * Modo automático (vacío): vale cualquier centro que detecte el POS.
  */
 function resolverCentro(detectado: string | null): string {
   const esperado = centroEsperado();
@@ -50,18 +51,18 @@ function resolverCentro(detectado: string | null): string {
         'Revisa la caja asignada a esta IP o deja E2E_CENTRO_ESPERADO vacío (modo automático).',
     );
   }
-  const datos = CENTROS_DATA[detectado];
-  if (!datos) {
-    throw new Error(
-      `El POS está en CENTRO ${detectado} y no hay datos de prueba para ese centro. ` +
-        `Centros soportados: ${CENTROS_SOPORTADOS.join(', ')}. ` +
-        'Agrégalo en tests/fixtures/centros.ts o pide que reasignen la caja.',
-    );
-  }
+  // Cualquier centro sirve: los SKUs son un pool general (los que no existan o
+  // no tengan stock en esta caja se descartan en ejecución) y oferta/crédito
+  // salen del .env con el prefijo del centro; si faltan, los Casos 2/5 se saltan.
+  const datos = datosCentro(detectado);
+  // Se lee aquí a propósito: un RANGO_EFECTIVO mal escrito en el .env falla ya,
+  // antes del login de cada caso, y no a mitad de un test.
+  const rango = datos.rangoEfectivo;
   console.log(
-    `[globalSetup] Usando datos de ${detectado}: ${datos.skus.length} SKUs · ` +
-      `oferta ${datos.oferta?.vigente ? 'vigente' : 'no vigente'} · ` +
-      `${datos.credito.length} cédulas con crédito`,
+    `[globalSetup] Usando datos de ${detectado}: pool general de ${SKU_POOL.length} SKUs · ` +
+      `efectivo $${rango.min}–$${rango.max} · ` +
+      `oferta ${datos.oferta?.vigente ? 'vigente' : 'no vigente (Caso 2 se salta)'} · ` +
+      `${datos.credito.length} cédulas con crédito${datos.credito.length ? '' : ' (Caso 5 se salta)'}`,
   );
   return detectado;
 }
