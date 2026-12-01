@@ -489,8 +489,10 @@ export class InvoicePage {
     }
     marcarStockConsultado();
     console.log(
-      `[cargarCarritoConTope] stock en esta caja: ${conStock.length} de ${pool.length} SKUs del pool ` +
-        `(${conStock.join(', ')})`,
+      // Se listan los SIN stock (suelen ser menos); la lista completa con stock
+      // inundaba la salida (295 SKUs en 004-126).
+      `[cargarCarritoConTope] stock en esta caja: ${conStock.length} de ${pool.length} SKUs del pool · ` +
+        `sin stock: ${pool.filter((s) => !conStock.includes(s)).join(', ') || '(ninguno)'}`,
     );
   }
 
