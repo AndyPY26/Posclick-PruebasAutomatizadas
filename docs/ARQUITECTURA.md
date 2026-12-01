@@ -41,14 +41,17 @@ playwright.config.ts ──► dotenv + flags de argv (process.env)
                                 │  (único lugar con selectores y DOM)
                                 ├─ pages/components/*.ts         ← COMPONENT OBJECTS
                                 ▼
-                     tests/fixtures/dataset.ts + centros.ts      ← DATOS Y HELPERS PUROS
-                                   (sin DOM, salvo 4 helpers utilitarios)
+                     tests/support/dom.ts                        ← UTILIDADES DOM GENÉRICAS
+                                ▼
+                     tests/fixtures/dataset.ts + centros.ts      ← DATOS PUROS (sin DOM)
+                       (+ skus.json: pool general de SKUs)
 ```
 
-La regla de dependencia es unidireccional y se respeta casi perfectamente:
-**spec → fixture → pages → dataset**. La única excepción deliberada es que
-`dataset.ts` recibe un `Page` en cuatro helpers (`evidencia`, `cerrarDialogos`,
-`seleccionarEnDropdown`, `mockImpresion`), documentado en el encabezado del archivo.
+La regla de dependencia es unidireccional: **spec → fixture → pages → support/dom
+→ dataset**. Desde el 2026-11-27 `dataset.ts` ya no recibe ningún `Page`: las
+utilidades de DOM (`clickCustom`, `clickJs`, `visibleEn`, `neutralizarOverlays`,
+`porTexto`, `cerrarDialogos`, `mockImpresion`, `evidencia`) viven en
+`tests/support/dom.ts`.
 
 ## 1.2 Patrones implementados
 
@@ -59,20 +62,20 @@ La regla de dependencia es unidireccional y se respeta casi perfectamente:
 | **Factory Method / navegación fluida** | `DashboardPage:40-66`, `InvoicePage:84`, `InvoicePage:161` | Un método de navegación **devuelve la Page de destino ya cargada**: `irAFacturacion(): Promise<InvoicePage>`, `continuar(): Promise<PaymentPage>`. El test nunca hace `new XPage(page)`. |
 | **Fixture / Dependency Injection** | `pos.fixture.ts:37-54` | `base.extend<Fixtures>` inyecta `pos: { page, dashboard, invoice }` ya autenticado y posicionado. Es el *composition root*: el único sitio donde se instancian `LoginPage` y `DashboardPage` para los tests. |
 | **Template Method (informal)** | Todas las Pages | Contrato implícito `esperarCargada(): Promise<void>` que valida URL + un elemento ancla. Quien navega llama siempre a ese método. |
-| **Registry / Strategy de datos** | `centros.ts:50` | `CENTROS_DATA: Record<string, DatosCentro>` indexado por centro. El centro detectado en runtime selecciona la "estrategia de datos". |
-| **Lazy initialization** | `dataset.ts:81-107`, `centros.ts:95-118` | `get` en objetos literales: la variable de entorno se lee **al usarla**, no al importar el módulo. |
+| **Pool general + descarte en runtime** | `centros.ts` (`SKU_POOL`), `dataset.ts` (`skuPool()`, `descartarSku()`) | Un único pool de SKUs para todas las cajas (desde 2026-11-27). Lo que no existe o no tiene stock en la caja se descarta al detectarlo y se reemplaza (`InvoicePage`). Oferta y crédito se resuelven por centro con `datosCentro(centro)` desde el `.env`. |
+| **Lazy initialization** | `dataset.ts` (`CREDENCIALES`), `centros.ts` (`datosCentro`) | `get` en objetos literales: la variable de entorno se lee **al usarla**, no al importar el módulo. |
 | **Null Object / fallo controlado** | `BoxOpeningPage.ultimoRechazo:24`, `PrintHistoryPage.sinDocumentosVisto:21` | Estado mutable de instancia usado como canal de retorno secundario hacia el caller/assert. |
-| **Adapter de clicks** | `clickCustom` (`tests/fixtures/dataset.ts`) | Helper único, compartido por las 4 clases que lo necesitaban: traduce "click lógico" → `querySelector('button').click()` en el DOM, saltando wrappers `lib-button`/`p-button` y máscaras PrimeNG, con fallback a `click({ force: true })`. |
+| **Adapter de clicks** | `clickCustom` (`tests/support/dom.ts`, antes en `dataset.ts`) | Helper único, compartido por las 4 clases que lo necesitaban: traduce "click lógico" → `querySelector('button').click()` en el DOM, saltando wrappers `lib-button`/`p-button` y máscaras PrimeNG, con fallback a `click({ force: true })`. |
 
 ## 1.3 Flujo de ejecución completo
 
 ```
 npm test
- └─ pretest → npm run clean (package.json:7)   borra evidencias/, recrea test-results/
+ └─ npm run clean (tools/clean.mjs)        borra evidencias/, recrea test-results/
  └─ playwright test
      1. Carga playwright.config.ts en el proceso main
         · dotenv.config({quiet:true})          → .env entra a process.env
-        · si argv menciona explorar-skus       → process.env.E2E_EXPLORAR_SKUS='1'
+        · proyecto "utilidades" solo si argv lo pide (npm run explorar:skus)
      2. globalSetup (global-setup.ts) — navegador PROPIO, descartable
         · mockImpresion(page)                  → window.print = noop
         · LoginPage.loginSSO()                 → Azure AD, 3 reintentos por pantalla
@@ -109,10 +112,10 @@ como skipped**, no se ejecutan.
 ### `playwright.config.ts`
 
 Carga `.env` en el proceso main (clave: los workers heredan `process.env`, no
-re-ejecutan dotenv). El truco de `process.argv.some(a => a.includes('explorar-skus'))`
-(línea 11) convierte el *comando* en una variable de entorno, para que
-`tests/utils/explorar-skus.spec.ts` —que vive dentro de `testDir`— se auto-salte
-en `npm test`.
+re-ejecutan dotenv). Define dos proyectos: `chromium-pos` (los casos; ignora
+`tests/utils/**`) y `utilidades` (solo `tests/utils/**`), que **solo existe si el
+comando lo pide por nombre** (`npm run explorar:skus` → `--project=utilidades`).
+Así `npx playwright test` a secas nunca corre la utilidad.
 
 `timeout: 15 min` por test y `expect.timeout: 20 s` responden a que cada caso
 incluye login SSO + apertura de caja + varias llamadas al backend real.
@@ -123,42 +126,50 @@ incluye login SSO + apertura de caja + varias llamadas al backend real.
 
 - **Entrada:** `FullConfig` (de ahí saca `baseURL`).
 - **Efecto lateral crítico:** `process.env.CAJA_ACTUAL`.
-- **Falla temprano y con mensaje accionable:** `resolverCentro()` (línea 40)
-  distingue tres fallos — no se leyó el centro, centro ≠ `E2E_CENTRO_ESPERADO`,
-  o centro sin datos en `centros.ts` — y cada mensaje dice exactamente qué hacer.
+- **Falla temprano y con mensaje accionable:** `resolverCentro()` distingue dos
+  fallos — no se leyó el centro, o centro ≠ `E2E_CENTRO_ESPERADO` — y cada mensaje
+  dice exactamente qué hacer. Desde 2026-11-27 **cualquier centro es válido**: ya
+  no existe la lista de centros soportados; solo informa si los Casos 2/5 se
+  saltarán por falta de oferta/crédito en el `.env`.
 
 ## 2.2 Datos
 
 ### `tests/fixtures/centros.ts`
 
-Separa datos **no sensibles versionables** (arrays de SKUs, en código) de
+Separa datos **no sensibles versionables** (el pool de SKUs, en código) de
 **datos de clientes reales** (cédulas, cupones, en `.env`).
 
-- `prefijo('004-150')` → `'E2E_004_150_'` (línea 29) — convención que liga
-  centro ↔ variables de entorno.
-- Los campos `oferta` y `credito` son **getters** (`get oferta()`, línea 95):
-  se evalúan al leerlos, así el módulo puede importarse sin `.env` cargado
-  (lo hace `playwright test --list`).
-- `CENTROS_SOPORTADOS` (línea 122) existe solo para el mensaje de error de
-  `global-setup.ts:57`.
+- `SKU_POOL`: **pool general** de SKUs (367, unión de los cosechados en 004-150 y
+  004-112), válido para cualquier caja. No todos existen o tienen stock en todas:
+  eso se resuelve en ejecución (ver `InvoicePage`).
+- `prefijo('004-150')` → `'E2E_004_150_'` — convención que liga centro ↔
+  variables de entorno.
+- `datosCentro(centro)` devuelve `oferta` y `credito` como **getters**: se evalúan
+  al leerlos, así el módulo puede importarse sin `.env` cargado (lo hace
+  `playwright test --list`). Funciona para cualquier centro, sin registrarlo.
+- `vigente` de la oferta sale de `E2E_<centro>_OFERTA_VIGENTE=true` (por defecto
+  `false` → el Caso 2 se salta).
 
 ### `tests/fixtures/dataset.ts`
 
 Cuatro responsabilidades:
 
 1. **Resolución de datos del centro:** `cajaActual()`, `datosCaja()`, `skuPool()`.
-   Son **funciones, no constantes** — razón documentada en líneas 15-19:
+   Son **funciones, no constantes** — razón documentada en el encabezado:
    `globalSetup` importa este módulo *antes* de que exista `CAJA_ACTUAL`, y una
-   constante evaluada al importar reventaría.
+   constante evaluada al importar reventaría. `skuPool()` devuelve el pool general
+   **menos los SKUs descartados** en la corrida (`descartarSku(sku, motivo)`, un
+   `Map` de módulo: con `workers: 1` vale para todos los casos de la corrida).
 2. **Credenciales:** `CREDENCIALES` con getters perezosos sobre `envRequerida()`.
    Consecuencia de diseño: *una variable faltante rompe solo el caso que la usa*,
    con un mensaje que nombra la variable.
 3. **Generadores de datos:** `generarCarrito()` (10-12 SKUs, cantidad 2-5),
-   `tomarCedulas(n)`, `generarImei()` — todos con `Math.random()` **sin semilla**:
-   los datos cambian en cada corrida.
-4. **Parsers y helpers DOM genéricos:** `montoDe()` (`"$1,234.56"` → `1234.56`),
-   `numeroDeCuotas()`, `evidencia()`, `cerrarDialogos()`, `mockImpresion()`,
-   `seleccionarEnDropdown()`.
+   `tomarCedulas(n)`, `generarImei()` — todos con `aleatorio()`/`barajar()`, un
+   mulberry32 sembrado con `E2E_SEED` (o al azar). La semilla se imprime al primer
+   uso: con ella se repite un rojo con el mismo carrito.
+4. **Parsers y valores fijos:** `montoDe()` (`"$1,234.56"` → `1234.56`),
+   `numeroDeCuotas()`, `enmascarar()`, `rangoEfectivo()` y `DATOS_FIJOS`
+   (teléfono de entrega, datos sintéticos de "Info adicional").
 
 ### `tests/fixtures/pos.fixture.ts`
 
@@ -230,7 +241,7 @@ Arma `waitForResponse(POST /api/pos/v1/open)` *antes* de clickear, y luego discr
 - sin respuesta → reintenta hasta 3 veces (el primer click a veces no dispara
   nada porque Angular aún está bindeando).
 
-### `InvoicePage.ts` (436 líneas) — la clase central
+### `InvoicePage.ts` — la clase central
 
 Locators organizados en tres bloques: privados, públicos (para asserts desde el
 spec: `valorDescuento`, `totalValor`, `carritoVacio`) y un objeto anidado `ia`
@@ -256,10 +267,18 @@ Métodos destacados:
 
 - **`continuar(): Promise<PaymentPage>`** (84) — es una máquina de estados, no un
   click. Secuencia: cerrar modal de descuentos de cliente → JS-click Continuar →
-  reintentar si el modal reapareció → resolver "Validación de saldo" (stock
-  insuficiente) → autorizar supervisor si el ajuste lo pide → esperar
-  `/pos-ui/pay` con hasta 3 reintentos ante el error "No se pudo generar la
-  transacción", esperando a que el POS vuelva en línea.
+  reintentar si el modal reapareció → si sale "Validación de saldo" (stock
+  insuficiente), `reemplazarSinStock()`: Cancelar, quitar y descartar los SKUs
+  listados y reponer con `cargarCarritoConTope` en el mismo rango, hasta 3 rondas
+  (desde 2026-11-27 **ya no** pulsa "Solicitar ajuste" ni autoriza supervisor) →
+  esperar `/pos-ui/pay` con hasta 3 reintentos ante el error "No se pudo generar
+  la transacción", esperando a que el POS vuelva en línea.
+
+- **`cargarCarrito(items, { reponer = true })`** — un SKU que no aparece en el
+  carrito (no existe en la caja) se descarta y, con `reponer`, se reemplaza por
+  otro del pool que no esté en el carrito (máx. 3 reemplazos por ítem).
+  `cargarCarritoConTope` lo llama con `reponer: false` porque elige el siguiente
+  SKU por su cuenta.
 
 - `suspender()` (392), `esperarSuspenderDeshabilitado()` (403),
   `abrirRecuperarSuspendida()` vs `abrirRecuperarSuspendidaRaw()` (407/414).
@@ -271,7 +290,10 @@ Métodos destacados:
   acción, pero la segunda **no autoriza** y devuelve el `SupervisorAuthDialog`
   para que el Caso 4 valide el modal en sí.
 
-### `PaymentPage.ts` (463 líneas) — dos clases en un archivo
+### `PaymentPage.ts` + `components/CreditoPyccaForm.ts`
+
+Desde el 2026-11-27 `CreditoPyccaForm` vive en su propio archivo de
+`pages/components/` (`PaymentPage.ts` lo reexporta por compatibilidad).
 
 **`PaymentPage`** resuelve el cobro en efectivo:
 
@@ -343,9 +365,10 @@ Page, porque es lógica de *setup del caso* (itera cédulas, abre y cierra dropd
 Enmascara las cédulas en los logs (`enmascarar()`, 473) — son datos de clientes reales.
 
 **`tests/utils/explorar-skus.spec.ts`** — herramienta de mantenimiento, no un caso.
-Cosecha SKUs con stock del centro actual probando el pool de otro centro y escribe
-`evidencias/skus-<centro>.json` para pegar en `centros.ts`. Se auto-salta salvo que
-se invoque explícitamente.
+Reporta qué SKUs del pool general existen y tienen stock en la caja actual (por
+lotes, validando con `invoice.skusSinStock()`) y escribe `evidencias/skus-<centro>.json`.
+La suite no lo necesita para correr en una caja nueva. Se auto-salta salvo que se
+invoque explícitamente.
 
 ---
 
@@ -361,10 +384,9 @@ se invoque explícitamente.
 | `E2E_SUPERVISOR_NOMBRE` | opcional; default = 3.º campo de la trama | No. |
 | `E2E_CODIGO_VENDEDOR` | `CREDENCIALES.codigoVendedor` | Sí, al usarse. |
 | `E2E_CEDULA_POOL` | `cedulaPool()` | Sí, al usarse. |
-| `E2E_<centro>_OFERTA_CUPON/_CEDULA/_CREDITO` | `centros.ts` getters | No: ausencia → el caso se salta. |
+| `E2E_<centro>_OFERTA_CUPON/_CEDULA/_VIGENTE/_CREDITO` | `datosCentro()` getters (`centros.ts`) | No: ausencia → el caso se salta. |
 | `CAJA_ACTUAL` | **escrita** por `globalSetup`, leída por `cajaActual()` | Sí: "la suite debe arrancar con globalSetup". |
-| `E2E_EXPLORAR_SKUS` | escrita desde `process.argv` en el config | No. |
-| `E2E_EXPLORAR_ORIGEN` | `explorar-skus.spec.ts:27` | No, default `004-150`. |
+| `E2E_SEED` / `E2E_TELEFONO_ENTREGA` | `aleatorio()` / `DATOS_FIJOS` (`dataset.ts`) | No: opcionales. |
 
 El patrón transversal: **todo acceso a env pasa por `envRequerida`/`envOpcional`**,
 nunca por `process.env.X` directo en lógica de negocio, y las lecturas son perezosas.
@@ -445,16 +467,16 @@ entera deja de arrancar.
 
 ```ts
 export interface DatosCentro {
-  readonly skus: readonly string[];
   readonly oferta: OfertaCentro | null;
   readonly credito: readonly string[];
 }
+export const SKU_POOL: readonly string[] = [ ... ];
 ```
 
 El `readonly string[]` es inmutabilidad real, no decorativa: por eso
-`generarCarrito()` hace `[...skuPool()].sort(...)` y `cargarCarritoConTope()` hace
-`[...skuPool()]`. `sort()` muta in situ, y el tipo lo impide — el spread es
-obligatorio, no cosmético. Esto evita el bug clásico de "el pool de SKUs quedó
+`generarCarrito()` hace `[...skuPool()].sort(...)`. `sort()` muta in situ, y el
+tipo lo impide — la copia es obligatoria, no cosmética (`skuPool()` ya devuelve
+una copia filtrada con `.filter`, pero el tipo sigue siendo `readonly`). Esto evita el bug clásico de "el pool de SKUs quedó
 reordenado entre casos".
 
 `oferta: OfertaCentro | null` fuerza narrowing explícito en los consumidores:
@@ -464,10 +486,11 @@ su existencia.
 ## 4.3 Getters que satisfacen propiedades `readonly`
 
 ```ts
-'004-150': {
-  skus: [...],
-  get oferta() { return ofertaEnv('004-150', false); },
-  get credito() { return listaEnv('004-150', 'CREDITO'); },
+export function datosCentro(centro: string): DatosCentro {
+  return {
+    get oferta() { return ofertaEnv(centro); },
+    get credito() { return listaEnv(centro, 'CREDITO'); },
+  };
 }
 ```
 
@@ -531,12 +554,9 @@ queda validado contra `{ total; registrado; descuento; pendiente }`.
 
 ## 4.8 Dos puntos de atención en el tipado
 
-1. **`Record<string, DatosCentro>` sin `noUncheckedIndexedAccess`.**
-   `CENTROS_DATA[centro]` se tipa como `DatosCentro` aunque en runtime pueda ser
-   `undefined`. El código lo compensa a mano (`if (!datos) throw ...` en
-   `dataset.ts:33` y `global-setup.ts:53`), lo cual funciona, pero el compilador no
-   lo está exigiendo. Activar `noUncheckedIndexedAccess` en `tsconfig.json`
-   convertiría esas guardas en obligatorias — hoy son disciplina, no tipo.
+1. ~~**`Record<string, DatosCentro>` sin `noUncheckedIndexedAccess`.**~~ Resuelto
+   el 2026-11-27: `CENTROS_DATA` se reemplazó por `datosCentro(centro)`, que siempre
+   devuelve un objeto, así que ya no hay un índice que pueda dar `undefined`.
 2. **El idioma `.catch(() => false)`.** `await loc.isVisible().catch(() => false)`
    colapsa cualquier error (incluido un selector mal escrito) en `false`. Es
    intencional para tolerar la inestabilidad del POS, pero significa que un locator
@@ -562,7 +582,7 @@ test('Caso 8: <intención de negocio en una frase>', async ({ pos }) => {
 Checklist:
 
 1. **El nombre debe empezar con `Caso N`** — los scripts `test:casoN` filtran con
-   `-g "Caso N"`. Añade también `test:caso8` y `pretest:caso8` en `package.json`
+   `-g "Caso N"`. Añade también `test:caso8` en `package.json` (o usa `npm run caso -- "Caso 8:"`)
    siguiendo el patrón de las líneas 15 y 24.
 2. **Cero selectores en el spec.** Si necesitas tocar el DOM, el método va en la
    Page correspondiente.
@@ -641,46 +661,35 @@ mismos IDs, ver `PersonSearchComponent:12`).
 
 ## 5.3 Cambiar o añadir fuentes de datos
 
-**Añadir un centro POS:**
+**Correr en un centro POS nuevo:** no hace falta tocar código. La suite usa el pool
+general de SKUs y descarta en ejecución los que no sirven en esa caja.
 
-1. Bloque nuevo en `CENTROS_DATA` (`tests/fixtures/centros.ts:50`):
+1. (Opcional) Variables en `.env.example` **y** en tu `.env`:
+   `E2E_004_999_OFERTA_CUPON`, `_OFERTA_CEDULA`, `_OFERTA_VIGENTE`, `_CREDITO`. El
+   prefijo lo genera `prefijo()` reemplazando `-` por `_`. Sin ellas, los Casos 2 y
+   5 se saltan.
+2. (Opcional) `npm run explorar:skus` con el POS en ese centro, para medir cuántos
+   SKUs del pool sirven ahí (`evidencias/skus-004-999.json`).
 
-   ```ts
-   '004-999': {
-     skus: ['...'],
-     get oferta() { return ofertaEnv('004-999', false); },
-     get credito() { return listaEnv('004-999', 'CREDITO'); },
-   },
-   ```
+**Añadir SKUs:** se suman a `SKU_POOL` en `centros.ts` y quedan disponibles para
+todas las cajas.
 
-2. Variables en `.env.example` **y** en tu `.env`: `E2E_004_999_OFERTA_CUPON`,
-   `_OFERTA_CEDULA`, `_CREDITO`. El prefijo lo genera `prefijo()` reemplazando
-   `-` por `_`.
-3. Para poblar `skus` sin adivinar: pon el POS en ese centro y corre
-   `npm run explorar:skus` (opcionalmente `E2E_EXPLORAR_ORIGEN=004-150`). Deja
-   `evidencias/skus-004-999.json` listo para pegar.
-4. `CENTROS_SOPORTADOS` se actualiza solo.
-
-**Activar una oferta:** el segundo argumento de `ofertaEnv(centro, vigente)` es el
-flag de vigencia. Hoy ambos centros están en `false` (BG961 responde 404 desde
-2026-10-16) y por eso el Caso 2 se salta. Cuando haya cupón vivo:
-`ofertaEnv('004-150', true)` + las dos variables en `.env`.
+**Activar una oferta:** `E2E_<centro>_OFERTA_VIGENTE=true` + cupón y cédula en el
+`.env`. Hoy no hay ninguna vigente (BG961 responde 404 desde 2026-10-16) y por eso
+el Caso 2 se salta.
 
 **Añadir un dato sensible nuevo** (nunca en código):
 
 1. Entrada documentada en `.env.example`.
 2. Accessor en `dataset.ts` usando `envRequerida` (obligatorio) o `envOpcional`
    (con default), o como getter dentro de `CREDENCIALES` si es una credencial.
-3. Si es por centro, va en `centros.ts` con el prefijo, no en `dataset.ts`.
+3. Si es por centro, va en `datosCentro()` de `centros.ts` con el prefijo, no en `dataset.ts`.
 
 **Cambiar generación de datos:** `generarCarrito()`, `tomarCedulas()`,
-`generarImei()` en `dataset.ts:109-126`. Ojo: usan `Math.random()` sin semilla — si
-necesitas reproducibilidad para depurar un fallo, ese es el punto donde inyectar
-una semilla fija.
+`generarImei()` en `dataset.ts`. Usan `aleatorio()`: para reproducir un fallo,
+poner en el `.env` la `E2E_SEED` que imprimió la corrida.
 
-**Cambiar rangos y topes:** las constantes de negocio del spec están en
-`pos-flujos-avanzados.spec.ts:34-35` (`TOTAL_EFECTIVO_MIN/MAX`); el tope por pago
-está en `PaymentPage:157` (`LIMITE_EFECTIVO = 2000`).
+**Cambiar rangos y topes:** el rango de los casos en efectivo sale de `datosCentro(centro).rangoEfectivo` (`centros.ts`): por defecto `RANGO_EFECTIVO_POR_DEFECTO` = $1,000–$1,500, y por centro con `E2E_<centro>_RANGO_EFECTIVO` en el `.env` (decisión QA 2026-11-27). El Caso 5 usa $500–$1,000 en el spec. El tope por pago está en `PaymentPage` (`LIMITE_EFECTIVO = 2000`).
 
 ---
 
@@ -696,7 +705,7 @@ resueltas (2026-10-29, rama `refactor/dashboard-y-clicks`):
   panel son autogenerados por PrimeNG. Smoke test en el POS: los 4 locators
   resuelven a exactamente 1 botón y Apertura/Entrega de Caja navegan correctamente.
 - ~~**`clickCustom`/`jsClick`/`clickInterno` están duplicados.**~~ **Resuelto.**
-  Hay una única `clickCustom(locator)` exportada desde `tests/fixtures/dataset.ts`,
+  Hay una única `clickCustom(locator)` exportada desde `tests/support/dom.ts` (antes `tests/fixtures/dataset.ts`),
   usada por `InvoicePage`, `PaymentPage`, `DashboardPage` y `PersonSearchComponent`.
   Cubre los dos matices que diferían entre las copias: `querySelector('button') ?? el`
   y el fallback a `click({ force: true })`.

@@ -17,10 +17,10 @@ Nunca pidas que te peguen este contenido en el chat. Lee el archivo.
 | `context.md` §Reglas críticas | las 8 reglas de ejecución del POS |
 | `context.md` §Selectores clave | mapa selector → Page Object donde vive |
 | `context.md` §Trucos no obvios | PrimeNG, swipe supervisor, modales, flujo de pago |
-| `context.md` §Estado conocido | qué caso está en verde, defectos D-01…D-07 |
+| `context.md` §Estado conocido | qué caso está en verde, defectos D-01…D-07 (+ candidato D-08) |
 | `context.md` §Datos de prueba | qué variable de `.env` alimenta cada dato |
-| `ARQUITECTURA.md` §3.3 | jerarquía de locators con ejemplos reales |
-| `ARQUITECTURA.md` §5 | guía de modificación (agregar caso, agregar locator, agregar dato) |
+| `docs/ARQUITECTURA.md` §3.3 | jerarquía de locators con ejemplos reales |
+| `docs/ARQUITECTURA.md` §5 | guía de modificación (agregar caso, agregar locator, agregar dato) |
 | `README.md` §Ejecución local | túneles SSH, verificación de puertos |
 | `.env.example` | qué variables existen (los **valores** nunca se leen ni se escriben) |
 
@@ -36,7 +36,7 @@ Están en `context.md` §Reglas críticas. Las cinco que **ninguna propuesta pue
 
 1. **`retries: 0`.** Un reintento duplica transacciones reales. No subirlo "para estabilizar".
 2. **`workers: 1` · `fullyParallel: false` · `mode: 'serial'`.** La app tiene estado global de caja.
-3. **Mock de impresión** con `addInitScript` **antes** de navegar (`mockImpresion` en `dataset.ts`).
+3. **Mock de impresión** con `addInitScript` **antes** de navegar (`mockImpresion` en `tests/support/dom.ts`).
 4. **Secretos solo en `.env`.** Nunca escribas una credencial, cédula, trama de supervisor o cupón
    en código, en documentación, en un log o en el chat. Las cédulas van enmascaradas (`******1234`).
 5. **`test.skip` por datos del centro va FUERA del fixture**, envuelto en `test.describe(() => { … })`.
@@ -48,7 +48,7 @@ Están en `context.md` §Reglas críticas. Las cinco que **ninguna propuesta pue
 
 **Pide permiso explícito y espera la respuesta.** No es una formalidad:
 
-- `npm test` y `npm run test:casoN` disparan `pretest` → **`clean` borra `evidencias/` entera**
+- `npm test` y `npm run test:casoN` ejecutan antes `clean` (`tools/clean.mjs`) → **borra `evidencias/` entera**
   (videos, traces, html-report, capturas). Se pierde la evidencia de la corrida anterior.
 - Cada caso mueve stock, caja y cupo de crédito **reales**. El Caso 5 consume cupo que no se repone.
 - Dos corridas simultáneas se pisan: comparten caja y `clean` rompe los traces de la otra.
@@ -68,7 +68,7 @@ Al pedir permiso, decí **qué comando exacto** vas a correr, **qué caso** y **
 ## 4. Locators — la jerarquía de ESTE proyecto
 
 El FE **no expone un solo `data-testid`**. No apliques el criterio "solo locators semánticos":
-acá los ids del FE son lo más estable que hay. Orden (detalle en `ARQUITECTURA.md` §3.3):
+acá los ids del FE son lo más estable que hay. Orden (detalle en `docs/ARQUITECTURA.md` §3.3):
 
 1. **ID del FE** — `#mf_sale_button_accept`, `#mf_pay_pycca_direct_credit_form_fee_value_input`.
    Prefijos reales: `mf_sale_*`, `mf_pay_*`, `mf_person_*`, `mf_posop_*`, `admin_authorization_*`.
@@ -91,13 +91,16 @@ Una propuesta plausible no es evidencia.
 
 No las re-descubras ni las "simplifiques". Detalle en `context.md` §Trucos no obvios.
 
-- **`fill()` no sirve en `p-inputnumber`.** Cambia el texto, no el model de Angular. Usar
-  `pressSequentially` o los botones `.p-inputnumber-increment-button` + `Tab`.
+- **`fill()` no sirve en los contadores `p-inputnumber`** de entrega futura, Recibido (efectivo)
+  y Valor a pagar (crédito): cambia el texto, no el model de Angular. Usar `pressSequentially` o
+  los botones `.p-inputnumber-increment-button` + `Tab`. **Excepción verificada:** la cantidad del
+  carrito (`#mf_sale_product_list_table_quantity_${sku} input`) sí acepta `fill` + `Tab`. Ante un
+  `p-inputnumber` nuevo, comprobarlo en el DOM real, no asumirlo.
 - **Dropdowns `p-select`** se abren con teclado (`focus` + Enter), no con click, y la secuencia
   **no puede interrumpirse**: un screenshot intermedio cierra el overlay.
 - **Wrappers `lib-button` / `p-button`**: el ngClick vive en el `<button>` interno. Usar
-  `clickCustom(locator)` de `tests/fixtures/dataset.ts`. **No la dupliques**: ya se consolidó una
-  vez desde 4 copias (`ARQUITECTURA.md` §6).
+  `clickCustom(locator)` de `tests/support/dom.ts` (junto con `clickJs`, `visibleEn`,
+  `neutralizarOverlays`). **No la dupliques**: ya se consolidó dos veces (`docs/ARQUITECTURA.md` §6).
 - **Nada de esperas fijas nuevas.** No agregues `waitForTimeout` para "estabilizar". Las que hay
   están justificadas y documentadas en el código.
 
@@ -108,33 +111,40 @@ No las re-descubras ni las "simplifiques". Detalle en `context.md` §Trucos no o
 ```
 playwright.config.ts   workers:1, retries:0, video 'on', trace retain-on-failure, globalSetup
 global-setup.ts        login SSO → detecta centro (CAJA_ACTUAL) → abre caja
+tools/clean.mjs         borra evidencias/ (lo ejecutan los scripts de casos)
+docs/                   ARQUITECTURA.md, PLANTILLA-CASO-NUEVO.md, generar-casos.md, acceso-ssh.md
 tests/
-  pos-flujos-avanzados.spec.ts   7 casos; SOLO intención de negocio, cero selectores
-  fixtures/centros.ts            SKUs por centro
-  fixtures/dataset.ts            datos del centro, credenciales lazy, utilidades DOM genéricas
+  pos-flujos-avanzados.spec.ts   7 casos; SOLO intención de negocio, cero selectores, pasos con test.step
+  fixtures/skus.json             pool GENERAL de SKUs (todas las cajas)
+  fixtures/centros.ts            SKU_POOL + datos por centro vía .env (oferta, crédito, rango de efectivo)
+  fixtures/dataset.ts            SOLO datos: centro, credenciales lazy, DATOS_FIJOS, aleatorio() sembrado
   fixtures/pos.fixture.ts        fixture `pos` = mock impresión + login + caja + Facturación
-  pages/*.ts                     12 Page Objects + components/PersonSearchComponent.ts
-  utils/explorar-skus.spec.ts    utilidad, no es un caso
+  support/dom.ts                 utilidades DOM genéricas (clickCustom, clickJs, visibleEn, …)
+  pages/*.ts                     11 Page Objects + components/ (PersonSearchComponent, CreditoPyccaForm)
+  utils/explorar-skus.spec.ts    proyecto "utilidades", no es un caso
 ```
 
 - **Los selectores viven DENTRO de la Page**, como campos privados. Un spec que declara un selector
   está mal ubicado.
 - **Pantalla existente** → método nuevo en su Page. **Pantalla nueva** → clase nueva en `tests/pages/`.
 - **Dato nuevo** → `.env.example` + lectura perezosa en `dataset.ts`, nunca un literal en el código.
-- **Utilidad de DOM genérica** (sirve en más de una pantalla) → `dataset.ts`. Si es de una pantalla,
-  va en su Page.
+- **Utilidad de DOM genérica** (sirve en más de una pantalla) → `tests/support/dom.ts`. Si es de una
+  pantalla, va en su Page. `dataset.ts` solo tiene datos.
+- **SKU nuevo** → `tests/fixtures/skus.json` (pool general, sirve para todas las cajas).
+- **Aleatoriedad** → `aleatorio()` / `barajar()` de `dataset.ts`, nunca `Math.random()` (la semilla
+  `E2E_SEED` permite repetir un rojo).
 - **No edites `evidencias/`**: es generado y `clean` lo borra.
 
 ---
 
 ## 7. Quién decide
 
-- Vos (la QA) firmás. Una capacidad de este repositorio entrega **`CANDIDATO`** o **`ESCALADO`**,
+- Vos (el QA) firmás. Una capacidad de este repositorio entrega **`CANDIDATO`** o **`ESCALADO`**,
   nunca `ACEPTADO`, y nunca marca un caso como ✅ en `context.md` §Estado conocido.
 - **Si el DOM real contradice `context.md`, decilo explícitamente**: significa que `context.md` está
   desactualizado, y actualizarlo es una decisión, no un efecto colateral.
 - Un comportamiento inesperado del POS **no se declara defecto** sin contrastarlo con la tabla de
-  defectos conocidos (D-01…D-07). D-06 ya fue un falso positivo una vez.
+  defectos conocidos (D-01…D-07, más el candidato D-08). D-06 ya fue un falso positivo una vez.
 - Cuando la evidencia no alcance para decidir, **pará y preguntá**. No elijas por descarte.
 
 ---
@@ -151,5 +161,5 @@ tests/
 
 ---
 
-*Reglas siempre activas de `posclick-e2e`. El contenido vive en `context.md`, `ARQUITECTURA.md` y
+*Reglas siempre activas de `posclick-e2e`. El contenido vive en `context.md`, `docs/ARQUITECTURA.md` y
 `README.md`; este archivo solo dice qué no se negocia y dónde mirar.*

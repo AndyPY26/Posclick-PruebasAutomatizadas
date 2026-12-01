@@ -3,10 +3,10 @@
 Suite de pruebas end-to-end para **POSCLICK** basada en [Playwright](https://playwright.dev/). Cubre 7 flujos del POS (suspensión de ventas, ofertas especiales, independencia de clientes, autorización de supervisor, cuotas de crédito, venta en efectivo y entrega futura).
 
 - **App bajo prueba:** `http://localhost:4200`
-- **FE/BE:** `1.13.0` / `1.13.0` (verificado 2026-10-16)
-- **Caja:** detectada automáticamente; hay datos para `004-150` y `004-112` (ver [Gestión de entornos](#gestión-de-entornos-centros))
+- **FE/BE:** `1.14.0` / `1.14.0` (recorrido con MCP 2026-11-27 en `082-104`); antes `1.13.0` y `pbd-9-sync-develop`
+- **Caja:** cualquiera; se detecta sola y los SKUs son un pool general (ver [Gestión de entornos](#gestión-de-entornos-centros))
 
-> El detalle de selectores, modales nuevos de 1.13.0 y estado de cada caso vive en [`context.md`](./context.md), que es la fuente de verdad.
+> El detalle de selectores, trucos de interacción, estado de cada caso y defectos vive en [`context.md`](./context.md), que es la fuente de verdad. Este README es la guía de uso.
 
 ## Requisitos
 
@@ -51,34 +51,58 @@ Completa el `.env` con los valores reales (pídelos al equipo QA):
 | `E2E_CODIGO_VENDEDOR` | Código de vendedor/asesor | Sí |
 | `E2E_CEDULA_POOL` | Cédulas de clientes de prueba CLUB PYCCA, separadas por coma | Sí |
 | `E2E_<centro>_OFERTA_CUPON`, `E2E_<centro>_OFERTA_CEDULA` | Oferta especial del centro (Caso 2), p.ej. `E2E_004_150_OFERTA_CUPON` | No (sin oferta, el Caso 2 se salta) |
+| `E2E_<centro>_OFERTA_VIGENTE` | `true` habilita el Caso 2 en ese centro | No (vacío, el Caso 2 se salta) |
 | `E2E_<centro>_CREDITO` | Cédulas con cupo de Crédito PYCCA en el centro (Caso 5), separadas por coma | No (vacío, el Caso 5 se salta) |
+| `E2E_<centro>_RANGO_EFECTIVO` | Total del carrito de los Casos 3, 6 y 7 (`min-max`, < 2000) | No (vacío → `1000-1500`) |
+| `E2E_TELEFONO_ENTREGA` | Teléfono de contacto de la entrega futura | No (hay uno de prueba por defecto) |
+| `E2E_SEED` | Semilla de la aleatoriedad (SKUs, cédulas): repetir un rojo con el mismo carrito | No (vacío = al azar; cada corrida imprime la suya) |
 
 Si falta una variable, el caso que la necesita falla con un mensaje explícito, por ejemplo: `Falta la variable E2E_SUPERVISOR_CLAVE en el .env. Copia .env.example a .env y complétala.`
 
 ### Gestión de entornos (centros)
 
-Cada caja (centro) tiene su propio catálogo, stock, ofertas y clientes con cupo. La suite **detecta sola el centro** y usa sus datos:
+La suite corre en **cualquier caja (centro)** que le asigne el POS, sin registrarla en el código:
 
-1. `globalSetup` hace login, lee el encabezado del POS (`CENTRO 004-150`) y lo muestra en consola:
+1. `globalSetup` hace login, lee el encabezado del POS (`CENTRO 082-104`) y lo muestra en consola:
    ```
-   [globalSetup] POS detectado: CENTRO 004-112 · modo automático
-   [globalSetup] Usando datos de 004-112: 25 SKUs · oferta no vigente · 3 cédulas con crédito
+   [globalSetup] POS detectado: CENTRO 082-104 · modo automático
+   [globalSetup] Usando datos de 082-104: pool general de 367 SKUs · oferta no vigente (Caso 2 se salta) · 0 cédulas con crédito (Caso 5 se salta)
    ```
-2. Publica el centro en `process.env.CAJA_ACTUAL`; `dataset.ts` (`datosCaja()`, `skuPool()`) entrega a los tests los datos de ese centro desde `tests/fixtures/centros.ts`.
-3. Los casos que dependen de datos del centro se **saltan** con motivo en vez de fallar: el Caso 2 si el centro no tiene oferta vigente, el Caso 5 si no tiene cédulas con crédito. El salto se evalúa **antes del login** (`test.describe` + `test.skip(() => …)`), así que un caso saltado no abre el navegador. El motivo se ve en el HTML report.
+2. Publica el centro en `process.env.CAJA_ACTUAL`. `dataset.ts` entrega a los tests el **pool general de SKUs** (`skuPool()`) y los datos del centro que salen del `.env` (`datosCaja()`: oferta, crédito y rango de efectivo).
+3. Los casos que dependen de datos del centro se **saltan** con motivo en vez de fallar: el Caso 2 si el centro no tiene oferta vigente y el Caso 5 si no tiene cédulas con crédito. El salto se evalúa **antes del login** (`test.describe` + `test.skip(() => …)`), así que un caso saltado no abre el navegador. El motivo se ve en el HTML report.
+
+#### SKUs: un pool general para todas las cajas
+
+Los SKUs de `tests/fixtures/skus.json` (`SKU_POOL`) **no pertenecen a una caja**: son un pool general. Cada caja tiene su propio catálogo y stock, así que la suite resuelve en ejecución los SKUs que no le sirven:
+
+| Situación | Dónde se detecta | Qué hace la suite |
+|---|---|---|
+| El SKU **no existe** en la caja | `InvoicePage.cargarCarrito`: la fila no aparece (modal *"Producto no encontrado"*) | Cierra el modal, **descarta** el SKU y lo **reemplaza** por otro del pool |
+| El SKU **no tiene stock** | `InvoicePage.continuar`: modal *"Validación de saldo"* | Cierra el modal con *Cancelar* (**no solicita ajuste de inventario**), quita esos SKUs, los descarta, **repone** el carrito con el mismo rango de total y reintenta (hasta 3 rondas) |
+
+Un SKU descartado no se vuelve a probar en toda la corrida. El log lo muestra:
+```
+[dataset] SKU Y05035 descartado en esta caja (no existe en la caja); quedan 366 en el pool
+[InvoicePage.continuar] ronda 1: "Validación de saldo" → sin stock: M03781
+```
+El reemplazo por falta de stock solo aplica a carritos armados con `cargarCarritoConTope` (Casos 3, 5, 6 y 7). Un carrito que no se puede alterar (p.ej. la proforma del Caso 2) falla con un mensaje de dato en vez de cambiar sus ítems.
+
+**Agregar SKUs:** se suman a `tests/fixtures/skus.json` (en cualquier grupo) y quedan disponibles para todas las cajas. Para ver qué SKUs del pool sirven en una caja concreta, usa `npm run explorar:skus` (ver [Herramientas de mantenimiento](#herramientas-de-mantenimiento-testsutils)).
 
 `E2E_CENTRO_ESPERADO` define el modo:
 
 | Valor | Modo | Comportamiento |
 |---|---|---|
-| vacío | **Automático** (recomendado) | Corre en cualquier centro que esté en `centros.ts`. Si no está: *"El POS está en CENTRO 004-118 y no hay datos de prueba para ese centro. Centros soportados: 004-150, 004-112…"* |
+| vacío | **Automático** (recomendado) | Corre en cualquier centro que detecte el POS |
 | `004-150` | **Estricto** | Exige ese centro. Si el POS muestra otro: *"El POS está en CENTRO 004-112 y la suite espera 004-150…"* |
 
-**Agregar un centro nuevo:** un bloque en `tests/fixtures/centros.ts` con sus SKUs (y si aplica `vigente` de la oferta), más sus variables `E2E_<centro>_*` en `.env` y `.env.example`. Las cédulas y cupones van en el `.env`, nunca en `centros.ts` (son datos de clientes reales). Para conseguir SKUs válidos del centro usa `npm run explorar:skus` (ver [Herramientas de mantenimiento](#herramientas-de-mantenimiento-testsutils)). Las cédulas con crédito suelen servir en cualquier centro, porque el cupo es del cliente: en 004-112 se usan las mismas de 004-150.
+**Oferta y crédito de un centro:** variables `E2E_<centro>_*` en `.env` (con su nombre en `.env.example`): `OFERTA_CUPON`, `OFERTA_CEDULA`, `OFERTA_VIGENTE=true` para habilitar el Caso 2 y `CREDITO` para el Caso 5. Las cédulas y cupones van en el `.env`, nunca en el código (son datos de clientes reales). Las cédulas con crédito suelen servir en cualquier centro, porque el cupo es del cliente: en 004-112 se usan las mismas de 004-150.
 
 #### Carrito con tope (Casos 3, 5, 6 y 7)
 
-`InvoicePage.cargarCarritoConTope(min, max)` arma un carrito dentro de un rango (efectivo: $1,000–$1,500 por D-07) sin conocer precios: agrega SKUs aleatorios del centro de a 1 unidad, lee el total real y quita el que se pasa del tope. **Si el pool se agota sin llegar al mínimo** (centro con pocos SKUs), sube la cantidad de un artículo ya cargado, empezando por el último, sin pasarse del tope; si el POS recorta la cantidad por stock, prueba con el anterior. Devuelve los items con su cantidad final:
+**Rango de efectivo por centro.** Los Casos 3, 6 y 7 cobran en efectivo y acotan el carrito a $1,000–$1,500 (bajo el tope de $2,000 de D-07). En un centro con poco stock de artículos caros ese rango es inalcanzable (en 082-104 solo la familia Y tiene stock, unos $150 en total), así que se baja con `E2E_<centro>_RANGO_EFECTIVO=min-max` en el `.env` (decisión QA 2026-11-27). Sin la variable, el rango por defecto no cambia. El Caso 5 (crédito) usa su propio rango, $500–$1,000.
+
+`InvoicePage.cargarCarritoConTope(min, max)` arma un carrito dentro de un rango sin conocer precios: agrega SKUs aleatorios del centro de a 1 unidad, lee el total real y quita el que se pasa del tope. **Si el pool se agota sin llegar al mínimo** (centro con pocos SKUs), sube la cantidad de un artículo ya cargado, empezando por el último, sin pasarse del tope; si el POS recorta la cantidad por stock, prueba con el anterior. Devuelve los items con su cantidad final:
 
 ```
 [cargarCarritoConTope] pool agotado bajo $1000 → subir cantidades
@@ -104,11 +128,13 @@ npm run typecheck
 ```bash
 npm test                 # corre los 7 casos (modo serial: se detiene en el primer fallo)
 npm run test:caso1       # un caso puntual (caso1 … caso7)
-npm run test:caso2
+npm run caso -- "Caso 2:"  # lo mismo, pasando el filtro de título
 npm run test:headed      # modo con UI
-npm run report           # abre el HTML report con videos y traces
-npm run explorar:skus    # utilidad: busca SKUs válidos para el centro actual (no es un caso)
+npm run report           # abre el HTML report: cada caso muestra sus pasos (test.step)
+npm run explorar:skus    # utilidad: qué SKUs del pool sirven en la caja actual (no es un caso)
 ```
+
+Todos los scripts de casos ejecutan antes `clean` (`tools/clean.mjs`), que **borra `evidencias/`**. Cada corrida imprime su semilla (`[dataset] semilla aleatoria N`); con `E2E_SEED=N` en el `.env` se repite el mismo carrito.
 
 Ver una traza específica:
 
@@ -119,6 +145,10 @@ npx playwright show-trace evidencias/test-results/**/trace.zip
 ## Ejecución local conectada al servidor (Flujo Diario)
 
 Un desarrollador o QA puede correr la suite **en su propia máquina** contra el POS de `pos4-dev`. El navegador corre en local y llega al POS a través de túneles SSH, que exponen el frontend (puerto 4200) y el backend (puerto 3000) como si estuvieran en `localhost`. El SSH solo se usa para los túneles: los comandos `npm` se ejecutan en la máquina local.
+
+### 0. Acceso SSH por llave pública (una vez por máquina)
+
+Los túneles usan el alias `pos4-dev` de tu `~/.ssh/config`. Cómo generar la llave, copiarla al servidor y crear el alias: **[`docs/acceso-ssh.md`](./docs/acceso-ssh.md)**.
 
 ### 1. Abrir los túneles (una vez por sesión)
 
@@ -148,7 +178,7 @@ npm run report                    # ver reporte HTML con videos y traces
 - **No necesitas `sync.ps1` para correr en local**: el código que se ejecuta es tu código local, interactuando con el POS y la base de datos del servidor.
 - **Si los túneles se caen** (suspensión de la PC, cambio de red), el test falla en el login. Verifica con los `curl` del paso 2. Si al reabrir dice *"Address already in use"*, mata los procesos en PowerShell con `Get-Process ssh | Stop-Process` y vuelve a abrirlos.
 - **NUNCA corras al mismo tiempo en local y en el servidor** si ambos caen en la misma caja: se pisan los carritos y los pagos.
-- **`npm test` y `npm run test:headed` usan modo serial** (se detienen en el primer fallo). Si el Caso 2 falla, los siguientes no se ejecutan. Para ver los 7, córrelos uno por uno con `npm run test:casoN`.
+- **`npm test` y `npm run test:headed` usan modo serial** (se detienen en el primer fallo). Si el Caso 2 falla, los siguientes no se ejecutan. Para ver los 7, córrelos uno por uno con `npm run test:casoN` (o `for c in 1 2 3 4 5 6 7; do npx playwright test --project=chromium-pos -g "Caso $c:"; done`).
 - **Son transacciones reales:** cada corrida mueve stock y el Caso 5 consume cupo de crédito.
 - **El centro lo asigna el POS según la IP de la máquina** (hoy tu PC puede caer en `004-112` y el servidor en `004-150`). En modo automático la suite se adapta sola; ver [Gestión de entornos](#gestión-de-entornos-centros).
 - Necesitas tu propio `.env` en la máquina local (ver [Configuración de credenciales](#configuración-de-credenciales-env)).
@@ -174,31 +204,38 @@ e2e/
 ├── global-setup.ts             # login, detecta el centro (CAJA_ACTUAL) y abre la caja
 ├── tsconfig.json
 ├── package.json
-├── context.md                  # RAG / notas internas de la suite
-├── PLANTILLA-CASO-NUEVO.md     # prompt para generar casos nuevos con LLM
+├── context.md                  # RAG: fuente de verdad (selectores, trucos, estado, defectos)
+├── CLAUDE.md                   # reglas no negociables para el asistente
+├── docs/                       # ARQUITECTURA.md, PLANTILLA-CASO-NUEVO.md, generar-casos.md, acceso-ssh.md
+├── tools/clean.mjs             # borra evidencias/ antes de cada corrida de casos
 ├── .env.example                # plantilla de credenciales (copiar a .env, que no se versiona)
-├── sync.ps1 / sync.bat         # copia el proyecto al servidor pos4-dev por SSH
+├── sync.ps1                    # copia el proyecto al servidor pos4-dev por SSH
 ├── tests/
-│   ├── pos-flujos-avanzados.spec.ts  # 7 casos (solo intención de negocio)
+│   ├── pos-flujos-avanzados.spec.ts  # 7 casos (solo intención de negocio, pasos con test.step)
 │   ├── fixtures/
-│   │   ├── centros.ts                # datos por centro (SKUs; oferta y crédito desde .env)
-│   │   ├── dataset.ts                # adaptador: datosCaja()/skuPool() del centro actual, credenciales, utilidades
+│   │   ├── skus.json                 # pool GENERAL de SKUs (todas las cajas)
+│   │   ├── centros.ts                # SKU_POOL + datos por centro desde .env (oferta, crédito, rango de efectivo)
+│   │   ├── dataset.ts                # SOLO datos: datosCaja()/skuPool(), credenciales, DATOS_FIJOS, aleatoriedad sembrada
 │   │   └── pos.fixture.ts            # test.extend con `pos`, loginPage, dashboardPage
+│   ├── support/
+│   │   └── dom.ts                    # utilidades DOM genéricas: clickCustom, clickJs, visibleEn, neutralizarOverlays, porTexto…
 │   ├── utils/
-│   │   └── explorar-skus.spec.ts     # utilidad: busca SKUs válidos del centro (npm run explorar:skus)
+│   │   └── explorar-skus.spec.ts     # proyecto "utilidades" (npm run explorar:skus)
 │   └── pages/                        # Page Object Model — una clase por pantalla
 │       ├── LoginPage.ts
 │       ├── DashboardPage.ts
 │       ├── InvoicePage.ts            # carrito + oferta especial + suspensión
 │       ├── CargarFacturaDialog.ts
 │       ├── DeliveryPage.ts           # entrega futura / Envío a
-│       ├── PaymentPage.ts            # + CreditoPyccaForm (sub-componente)
+│       ├── PaymentPage.ts            # pago en efectivo
 │       ├── SupervisorAuthDialog.ts
 │       ├── SuspendedTxDialog.ts
+│       ├── BoxOpeningPage.ts
 │       ├── BoxDeliveryPage.ts
 │       ├── PrintHistoryPage.ts
 │       └── components/
-│           └── PersonSearchComponent.ts  # usado por Invoice y Delivery
+│           ├── PersonSearchComponent.ts  # usado por Invoice y Delivery
+│           └── CreditoPyccaForm.ts       # sub-formulario de PaymentPage
 └── evidencias/                 # video, trace, screenshots, HTML report (generado)
 ```
 
@@ -210,7 +247,7 @@ Los tests NO tocan selectores. Expresan intención de negocio contra Pages:
 test('Caso 2: proforma oferta especial', async ({ pos }) => {
   const { invoice, page } = pos;
   const cargar = await invoice.abrirCargarFactura();
-  const { cupon, cedula } = datosCaja().oferta!; // del centro actual (centros.ts + .env)
+  const { cupon, cedula } = datosCaja().oferta!; // del centro actual (.env)
   await cargar.cargarOfertaEspecial(cupon, cedula);
   const pay = await invoice.continuar();
   await pay.pagarEnEfectivo();
@@ -223,168 +260,46 @@ Los modales se ubican por rol y título (`getByRole('dialog').filter(...)`), no 
 
 Para añadir una pantalla nueva: crear una clase en `tests/pages/`, exponer sus selectores como campos privados y sus acciones como métodos públicos que devuelven la siguiente Page cuando corresponda.
 
-## Casos cubiertos
+## Casos cubiertos y defectos conocidos
 
-Estado al 2026-10-27 en FE `pbd-9-sync-develop` / caja **004-112**: **6 de 6 ejecutables en verde** (en 004-150, al 2026-10-16 en FE 1.13.0: 6 de 7). Detalle en `context.md`.
+Los 7 casos están en `tests/pos-flujos-avanzados.spec.ts`. Su **estado por entorno** (✅ / ❌ / ⏭) y la **lista de defectos D-01…D-08** viven en [`context.md` → Estado conocido](./context.md#estado-conocido), que es la fuente de verdad: no se duplican aquí.
 
-| # | Caso | Estado |
-|---|---|---|
-| 1 | Suspensión única | ✅ |
-| 2 | Oferta Especial | ⏭ se salta: no hay oferta vigente en el centro (en 004-150 el cupón da 404) |
-| 3 | Independencia clientes | ✅ (+ defecto D-01) |
-| 4 | Autorización supervisor | ✅ hasta pantalla |
-| 5 | Cuotas crédito | ✅ (revisa todas las cédulas de `E2E_<centro>_CREDITO` y usa la de mayor cupo) |
-| 6 | Venta efectivo + cliente | ✅ con carrito acotado a $1,000–$1,500 (workaround D-07) |
-| 7 | Entrega futura + efectivo | ✅ con carrito acotado (workaround D-07) |
-
-### Defectos conocidos
-
-- **D-01** Voucher *ENTREGA MERCADERIA (F4)* no reimprime (*"No hay documentos para imprimir"*; en 1.13.0 es un aviso efímero).
-- **D-02** Suspensión sin feedback visible al usuario.
-- **D-03** Créditos de prueba bloqueados / sobregirados. El Caso 5 revisa todas las cédulas de `E2E_<centro>_CREDITO`, logea el estado de cada una (enmascarada, solo los últimos 4 dígitos) y usa la de mayor cupo:
-  ```
-  [Caso5]   1/3 cédula ******3622: ✓ con cupo (disponible $3400)
-  [Caso5] resumen crédito: 3/3 cédula(s) utilizables → ...
-  ```
-- **D-04** Autorización repetitiva.
-- **D-05** Código de oferta no visible en cobro.
-- ~~**D-06**~~ Falso positivo: no era falta de stock sino `fill()` sobre contadores `p-inputnumber`.
-- **D-07** Con carrito > $2,000 en efectivo, solo se registra el primer pago de $2,000 (los Casos 3, 6 y 7 acotan el carrito a $1,000–$1,500).
-
-**No verificable desde la suite:** contenido de documentos impresos (sin impresora ni preview).
+| # | Caso | Cobra | Se salta si… |
+|---|---|---|---|
+| 1 | Suspensión única y recuperación unitaria | No | — |
+| 2 | Proforma de Oferta Especial → factura | Efectivo | el centro no tiene `E2E_<centro>_OFERTA_VIGENTE=true` |
+| 3 | Independencia cliente de facturación / persona de retiro | Efectivo | — |
+| 4 | Autorización de supervisor con lector de tarjeta | No | — |
+| 5 | Cuotas Crédito PYCCA: pantalla vs. documento | Crédito (consume cupo) | el centro no tiene `E2E_<centro>_CREDITO` |
+| 6 | Venta en efectivo con cliente CLUB PYCCA | Efectivo | — |
+| 7 | Venta con entrega futura + efectivo | Efectivo | — |
 
 ## Herramientas de mantenimiento (`tests/utils`)
 
-Utilidades para preparar datos de prueba. **No son casos de negocio** y `npm test` no las ejecuta (se saltan antes del login). Se pueden borrar sin afectar la suite.
+Utilidades para preparar datos de prueba. **No son casos de negocio**: viven en el proyecto `utilidades` de `playwright.config.ts`, que solo existe con `--project=utilidades`, así que `npm test` y `npx playwright test` no las ejecutan. Se pueden borrar sin afectar la suite.
 
-**`explorar-skus.spec.ts`**: busca SKUs válidos para el centro actual del POS.
+**`explorar-skus.spec.ts`**: reporta qué SKUs del pool general existen **y tienen stock** en la caja actual.
 
 ```bash
-npm run explorar:skus                                    # prueba el pool de 004-150
-set E2E_EXPLORAR_ORIGEN=004-xxx && npm run explorar:skus # otro centro de origen (cmd)
+npm run explorar:skus
 ```
 
 1. Hace login y entra a Facturación.
-2. Prueba en el centro actual los SKUs del centro de origen: agrega cada uno, anota su precio y **lo quita** (no emite ninguna venta).
-3. Se detiene al encontrar 15 y los guarda en `evidencias/skus-<centro>.json`; también los imprime listos para pegar en `centros.ts`.
+2. Prueba el pool en orden aleatorio, por lotes de 8. Por cada lote:
+   1. vacía el carrito y agrega los 8 SKUs, anotando el precio de cada uno (cuánto sube el total);
+   2. recarga la página y asigna un cliente: en FE 1.14.0 Continuar exige cliente con totales altos, y tras vaciar el buscador de cliente no responde hasta recargar (candidato D-08);
+   3. pulsa Continuar: el POS responde con *"Validación de saldo"*, que lista los SKUs **sin** stock (si no aparece, todos tienen stock), y lo cierra con *Cancelar*. **No emite venta ni solicita ajuste.**
+3. Se detiene al encontrar 15 con stock, vacía el carrito y los guarda en `evidencias/skus-<centro>.json`.
 
-Úsala al pasar a un centro nuevo, cuando un centro se quede sin stock o cuando falten SKUs caros para llegar a un monto. Si el POS está en el mismo centro de origen, se salta. Solo corre cuando se la invoca por ruta: en ese caso `playwright.config.ts` activa `E2E_EXPLORAR_SKUS`.
+La suite **no la necesita** para correr en una caja nueva (descarta y reemplaza sola los SKUs que no sirven). Úsala para medir la cobertura del pool en una caja antes de una corrida, por ejemplo para decidir el `E2E_<centro>_RANGO_EFECTIVO`.
 
-## Trucos no obvios (uso de selectores / interacciones)
+## Trucos no obvios
 
-- **Swipe de supervisor:** escribir en el input *oculto* (el visible es `readonly`), con prefijo `%` y `\n` final, luego Enter. Sin el `%` → *"Formulario incompleto: cardNumber, frameData"*.
-- **Dropdowns PrimeNG:** click en trigger → `ArrowDown` → `Enter`, **sin interrupciones**. Un screenshot intermedio cierra el overlay.
-- **Cambiar cliente:** primero `clear_button`; si ya hay cliente asignado, el campo de búsqueda no existe.
-- **Ofertas Especiales** no es un módulo del dashboard: lupa → "Cargar factura" → pestaña "Oferta Especial".
-- **"Envío a"** (`/pos-ui/delivery`) = persona de retiro; usa el mismo componente que el cliente de facturación.
-- Tras pagar puede aparecer **modal de regalo** → elegir uno → recalcular saldo. En 1.13.0 el regalo suma su precio al total y hay que pagar la diferencia.
-- **Botones `lib-button` / `p-button`:** el click debe ir al `<button>` interno; sobre el wrapper no dispara la acción.
-- **Contadores `p-inputnumber`:** `fill()` no actualiza el valor de Angular; usar el botón **+** y Tab, o teclear (`pressSequentially`).
-- **Modales nuevos de 1.13.0:** "Descuentos disponibles para el cliente", "Registro de pago en efectivo", "Actualización de datos clientes club Pycca" (se cancela), "Captaciones de seguros" (Cerrar), "Cierre de Cajón Monedero". Detalle y selectores en `context.md`. En `pbd-9-sync-develop`, "Actualización de datos…" y "Captaciones…" se ubican por `getByRole('dialog')` + título.
-- **Servidor remoto:** `pos4-dev` no es un repo git; los cambios locales llegan con `.\sync.ps1`. No correr dos suites a la vez: `npm run test:casoN` borra `evidencias/test-results` y comparten caja.
-- **Suite completa:** el spec usa modo `serial` y se detiene en el primer fallo; para ver los 7 casos: `for c in 1 2 3 4 5 6 7; do npx playwright test -g "Caso $c:"; done`.
+Las reglas de interacción con PrimeNG (swipe de supervisor, `p-select`, `p-inputnumber`, `lib-button`, modales sin `.p-dialog`, secuencia de pago, modales de 1.13.0/1.14.0) viven en [`context.md` → Trucos no obvios](./context.md#trucos-no-obvios) y en `CLAUDE.md` §5.
 
-## `context.md` como base de conocimiento (RAG)
+## Generar casos nuevos
 
-El archivo [`context.md`](./context.md) funciona como **base de conocimiento (RAG)** de la suite: concentra las reglas, selectores, dataset, trucos de interacción y defectos conocidos del POS en un formato pensado para pasárselo a un LLM como contexto y que éste pueda generar nuevos casos de prueba coherentes con el estilo del proyecto.
-
-> No es "entrenamiento" en sentido estricto (los pesos del modelo no cambian). Es **contexto en tiempo de inferencia**: cada vez que pides un caso nuevo, le pasas `context.md` y el modelo lo usa como fuente de verdad. En la práctica el efecto es el mismo — mientras más denso y actualizado esté el archivo, mejores scripts genera.
-
-### Por qué `context.md` funciona como RAG
-
-- **Reglas invariantes** (SSO local, `retries:0`, ejecución secuencial, mock de impresión) → el modelo no las rompe al generar un caso nuevo.
-- **Selectores clave** (`#mf_sale_product_list_table_*`, etc.) → los reutiliza en vez de inventar.
-- **Trucos no obvios** (swipe supervisor con `%` + `\n`, dropdowns PrimeNG sin interrupciones, `clear_button` antes de buscar cliente) → son justo los que un modelo "ciego" fallaría.
-- **Dataset de prueba** (usuarios, autorizaciones, códigos) → no tiene que preguntártelos.
-- **Defectos conocidos** (D-01…D-05) → evita que marque como bug algo ya documentado.
-
-### Flujo recomendado para pedir un caso nuevo al LLM
-
-1. Pásale como contexto: `context.md` + `tests/pos.fixtures.ts` + 1 spec existente (ej. `pos-flujos-avanzados.spec.ts`) como patrón de estilo.
-2. Describe el caso nuevo con: **objetivo, precondiciones, pasos de usuario, resultado esperado y criterios de aceptación**. Mientras más concreto, mejor sale el script.
-3. Si usa selectores que no están en `context.md`, pídele que los marque con `TODO: confirmar selector` para verificarlos tú en el DOM.
-4. Corre `npm run typecheck` y luego el caso en modo headed la primera vez (`npm run test:headed`).
-
-### Cómo seguir "entrenando" el RAG
-
-El `context.md` se enriquece con cada caso nuevo. Cada vez que descubras algo que al modelo le costaría adivinar, agrégalo:
-
-- **Selector nuevo** que uses más de una vez → sección *"Selectores clave"* de `context.md` (o como constante en `pos.fixtures.ts`).
-- **Truco de interacción nuevo** (ej. "este modal necesita un `blur` antes de `click`") → sección *"Trucos no obvios"*.
-- **Defecto nuevo** encontrado durante la prueba → tabla de defectos (D-06, D-07…).
-- **Caso ya estable** → tabla *"Estado conocido"* con ✅.
-- **Dato de prueba nuevo** (nueva autorización, nuevo cliente de prueba, etc.) → tabla de datos de prueba.
-
-Así el próximo caso que pidas al LLM sale cada vez con menos retoques manuales.
-
-### Límites a tener en cuenta
-
-- El modelo **no verifica en vivo** que un selector exista. Si el DOM cambió y no actualizaste `context.md`, generará código que falla en `click` o `fill`.
-- **No ve el estado real del POS** (cupos, stock, caja). Si pides un caso que depende de datos específicos (ej. "cliente con cupo libre"), el flujo saldrá, pero los datos los tienes que garantizar tú — exactamente lo que pasa con el Caso 5.
-- Para flujos muy largos conviene pedirlo **por partes** (helpers reutilizables en `pos.fixtures.ts` primero, luego el `test(...)` que los compone) para evitar que corte código a la mitad.
-
-## Generar casos nuevos con el MCP de Playwright
-
-Cuando el caso nuevo toca pantallas o flujos que **no están documentados** en `context.md`, el LLM necesita "ojos" en vivo para descubrir selectores reales. La forma recomendada es combinar `context.md` (como atajo para lo ya conocido) con el **[Playwright MCP](https://github.com/microsoft/playwright-mcp)** (para explorar lo nuevo en el DOM real).
-
-### Setup del MCP
-
-Registra el MCP de Playwright en tu cliente de LLM (Claude Code, Claude Desktop, etc.). Ejemplo de configuración:
-
-```json
-{
-  "mcpServers": {
-    "playwright": {
-      "command": "npx",
-      "args": ["@playwright/mcp@latest", "--browser", "chromium"]
-    }
-  }
-}
-```
-
-Esto expone al modelo tools como `browser_navigate`, `browser_snapshot`, `browser_click`, `browser_type`, `browser_evaluate`, etc.
-
-### Flujo híbrido `context.md` + MCP
-
-```
-Caso nuevo
-  │
-  ├─ ¿Está documentado en context.md / fixtures? ──► Sí ──► Usar directo
-  │
-  └─ No ──► MCP de Playwright: navegar + snapshot + confirmar selector
-             │
-             └─► Generar .spec.ts
-                   │
-                   └─► Correr headed → ✅ → Actualizar context.md
-                                             (selectores + trucos + estado)
-```
-
-Cada vuelta del ciclo hace que la próxima prueba necesite menos exploración en vivo. Es así como el `context.md` se vuelve cada vez más denso y útil como RAG.
-
-### Plantilla de prompt para pedir un caso nuevo
-
-La plantilla completa (prompt listo para copiar, cómo rellenar cada campo del caso, flujo en dos vueltas y checklist previo a correr) vive en un archivo aparte para mantenerla sincronizada entre proyectos:
-
-- 📄 [`PLANTILLA-CASO-NUEVO.md`](./PLANTILLA-CASO-NUEVO.md)
-
-### Reglas prácticas para que no se descontrole
-
-- **Un caso = una sesión del MCP.** No dejes al modelo "explorar" sin objetivo; se gastan tokens y a veces inventa selectores de pantallas que no visitó.
-- **Prioridad de selectores**, dísela explícita: `id` → `data-testid` → `getByRole(name)` → CSS por atributo estable. **Prohibido XPath basado en posición.**
-- **Antes de autogenerar, snapshot.** Pídele siempre que haga `browser_snapshot` y te lo muestre antes de clickear, para validar que está en la pantalla correcta.
-- **El MCP corre contra el POS real.** Las reglas de `context.md` siguen aplicando: no habilites retries, no corras en paralelo, y si el caso toca caja/stock avisa antes.
-- **Flujo iterativo.** Primero pídele solo que explore y proponga el esqueleto; en una segunda vuelta pídele el `.spec.ts` completo. Separar exploración de generación da mejores resultados.
-- **Cerrá el loop.** Cuando el caso pase, pega el diff que te dio para `context.md` → la próxima vez ese flujo ya es "conocido" y no necesita MCP.
-
-### Alternativa sin MCP: `codegen` de Playwright
-
-Si no quieres configurar MCP, el equivalente manual es:
-
-```bash
-npx playwright codegen http://localhost:4200
-```
-
-Te abre un navegador que graba tus clicks y genera selectores automáticamente. Luego le pasas al LLM el bloque generado + `context.md` y le pides que lo "limpie" al estilo de la suite (reutilizando helpers, respetando reglas, etc.). Es más manual pero no requiere configuración extra.
+Cómo usar `context.md` como base de conocimiento (RAG) y el MCP de Playwright para escribir casos nuevos: **[`docs/generar-casos.md`](./docs/generar-casos.md)**. Prompt listo para copiar: [`docs/PLANTILLA-CASO-NUEVO.md`](./docs/PLANTILLA-CASO-NUEVO.md). Arquitectura y guía de modificación: [`docs/ARQUITECTURA.md`](./docs/ARQUITECTURA.md).
 
 ## Evidencias
 
@@ -392,7 +307,7 @@ Cada corrida genera en `./evidencias/`:
 
 - `test-results/<caso>/video.webm` — **video de cada prueba, pase o falle** (`video: 'on'`).
 - `test-results/<caso>/trace.zip` y `test-failed-1.png` — trace y screenshot automático, **solo cuando la prueba falla** (`trace: 'retain-on-failure'`, `screenshot: 'only-on-failure'`).
-- `evidencias/casoN-*.png` — capturas de pasos que toma el propio spec con `evidencia()`; se generan siempre.
+- `evidencias/casoN-*.png` — capturas de pasos que toma el propio spec con `evidencia()` (`tests/support/dom.ts`); se generan siempre.
 - `html-report/` — reporte HTML navegable con los videos adjuntos (`npm run report`).
 - `resultados.json` — reporte JSON consolidado.
 
