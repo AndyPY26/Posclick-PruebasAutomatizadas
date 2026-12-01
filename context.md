@@ -210,9 +210,11 @@ Estado 2026-12-01 · FE 1.14.0 / BE 1.14.0 (encabezado en la captura del Caso 1)
 | Caso | Estado | Notas |
 |---|---|---|
 | 1 Suspensión única | ❌ **POS** *(propuesto, firma QA)* | Paso 7: al recuperar la suspendida volvieron 8 de 10 SKUs (faltaron `Y03459`, `A01419`). Candidato **D-09**. La aserción es correcta; no se ablanda |
+| 3 Independencia clientes | ✅ *(propuesto, firma QA)* | 4.5 min. Stock 292/367 → carrito $1,003.94 (18 SKUs) sin "Validación de saldo" → entrega futura de D06702 desde CALIFORNIA. **Sobrepago ejercitado por primera vez en corrida:** al pasar a `/pay` el total bajó a $1,003.34 (descuento en EFECTIVO) → pendiente $-0.60 → borra pagos y repaga → regalo +$9.99 → efectivo $1,013.33 |
 | 6 Venta efectivo + cliente | ✅ *(propuesto, firma QA)* | 6.8 min. Carrito al azar $1,005.61 → "Validación de saldo" con 6/23 sin stock → 1 ronda de reemplazo → $1,000.60 + regalo $9.99 → efectivo $1,010.59. Consulta anticipada de stock no disponible |
 | 7 Venta entrega futura efectivo | ✅ *(propuesto, firma QA)* | 4.5 min. Consulta anticipada de stock OK (295/367) → carrito $1,359.52 (17 SKUs) sin "Validación de saldo" → entrega futura de M03691 desde MALL DEL NORTE → regalo +$9.99 → efectivo $1,369.51. El intento anterior falló por la consulta con 401 (SUITE, corregido) |
-| 2–5 | — | No corridos en este centro |
+| 2, 5 | ⏭ | Se saltan: sin `E2E_004_126_OFERTA_*` ni `E2E_004_126_CREDITO` en el `.env` |
+| 4 | — | No corrido en este centro |
 
 Estado 2026-10-27 · FE `pbd-9-sync-develop` · caja **004-112** (PC local, cada caso por separado y suite completa sin el Caso 2):
 
