@@ -1,6 +1,18 @@
 import { Page, expect, Locator } from '@playwright/test';
+import { clickCustom, clickJs, visibleEn } from '../support/dom';
 import type { ItemCarrito } from '../fixtures/dataset';
-import { clickCustom, generarImei, montoDe, skuPool } from '../fixtures/dataset';
+import {
+  DATOS_FIJOS,
+  barajar,
+  descartarSku,
+  generarImei,
+  marcarStockConsultado,
+  montoDe,
+  skuPool,
+  stockYaConsultado,
+  tieneStockConocido,
+} from '../fixtures/dataset';
+import { consultarStock, observarStock } from '../support/stock';
 import { PersonSearchComponent } from './components/PersonSearchComponent';
 import { CargarFacturaDialog } from './CargarFacturaDialog';
 import { SuspendedTxDialog } from './SuspendedTxDialog';
@@ -15,7 +27,11 @@ import { PaymentPage } from './PaymentPage';
  * suspender, recuperar, asignar cliente y pasar a entrega o pago.
  */
 export class InvoicePage {
-  constructor(private readonly page: Page) {}
+  constructor(private readonly page: Page) {
+    // Aprende el stock de cada "Continuar" (validate-stock) y captura la sesión
+    // para la consulta anticipada de cargarCarritoConTope. Idempotente por página.
+    observarStock(page);
+  }
 
   /* ---------- locators privados ---------- */
   // DOM scrape 2026-10-15 (FE 1.12.0-rc.5): id estable para el buscador.
@@ -51,6 +67,16 @@ export class InvoicePage {
   /** Indicador del encabezado cuando el POS pierde conexión con el backend. */
   private readonly fueraDeLinea = this.page.getByText('Fuera de línea', { exact: true });
 
+  /**
+   * Modal "Validación de saldo" (stock insuficiente al pulsar Continuar).
+   * FE 1.12.0-rc.11 (verificado 2026-11-12, CENTRO 004-112): es un `role="dialog"`
+   * SIN ancestro `lib-modal` ni `p-dialog`, así que un `xpath=ancestor::` no
+   * resuelve a nada. Regla de `context.md:171`: `getByRole('dialog')` + título.
+   */
+  private readonly validacionSaldo = this.page
+    .getByRole('dialog')
+    .filter({ hasText: 'Validación de saldo' });
+
   /** Botón "Confirmar" del diálogo propio de suspensión (NO es el de supervisor). */
   private readonly confirmarSuspension = this.page.locator('button:has-text("Confirmar")');
 
@@ -61,6 +87,9 @@ export class InvoicePage {
   readonly carritoVacio = this.page.locator('text=$0.00').first();
 
   readonly persona = new PersonSearchComponent(this.page);
+
+  /** Rango del último `cargarCarritoConTope`; null → el carrito no se armó con tope. */
+  private rangoTotal: { min: number; max: number } | null = null;
 
   /* ---------- info adicional (modal intermedio al agregar SKU que lo exige) ---------- */
   private readonly ia = {
@@ -80,39 +109,72 @@ export class InvoicePage {
     await this.page.waitForTimeout(2_000);
   }
 
-  /** Pasa a /pos-ui/pay. Devuelve la Page de pago. */
-  async continuar(): Promise<PaymentPage> {
+  /**
+   * Recarga /pos-ui/invoice (el carrito se conserva en el servidor).
+   * FE 1.14.0 (verificado 2026-11-27, CENTRO 082-104): después de `vaciar()` el
+   * buscador de cliente deja de responder (Buscar no dispara `GET /api/person/v1`)
+   * hasta recargar; sin cliente, Continuar queda deshabilitado con totales altos.
+   */
+  async recargar(): Promise<void> {
+    await this.page.reload({ waitUntil: 'networkidle' });
+    await this.esperarCargada();
+  }
+
+  /** Pulsa Continuar del footer, atendiendo el modal de descuentos del cliente. */
+  /**
+   * true si Continuar del footer se habilita en hasta 10 s. FE 1.14.0
+   * (verificado 2026-11-27, 082-104): con totales altos queda deshabilitado
+   * mientras el carrito no tenga cliente, y se habilita con retraso al asignarlo.
+   */
+  private async continuarHabilitado(): Promise<boolean> {
+    return expect(this.continuarBtn.first().locator('button').first())
+      .toBeEnabled({ timeout: 10_000 })
+      .then(() => true)
+      .catch(() => false);
+  }
+
+  private async pulsarContinuar(): Promise<void> {
     // El modal "Descuentos disponibles para el cliente" (1.13.0) deshabilita
     // Continuar mientras está abierto; puede quedar abierto o salir al pulsar.
     await this.persona.cerrarDescuentosClienteSiAplica();
+    if (!(await this.continuarHabilitado())) {
+      throw new Error(
+        `"Continuar" del carrito está deshabilitado (total ${await this.totalValor.innerText().catch(() => '?')}). ` +
+          'Causa típica en FE 1.14.0: el carrito no tiene cliente asignado (el POS lo borra al ' +
+          'quitar el último producto o al vaciar).',
+      );
+    }
     // Varios paneles (cliente, resumen) dejan p-dialog-mask residuales que
     // interceptan el click incluso con force → JS click directo.
-    await this.continuarBtn.first().evaluate((el: HTMLElement) => el.click());
+    await clickJs(this.continuarBtn.first());
     if (await this.persona.cerrarDescuentosClienteSiAplica()) {
-      await this.continuarBtn.first().evaluate((el: HTMLElement) => el.click());
+      await clickJs(this.continuarBtn.first());
     }
-    // Si hay stock insuficiente, aparece modal "Validación de saldo" con botones
-    // Cancelar/Continuar. Aceptamos para que la app ajuste cantidades y proceda.
-    const titulo = this.page.locator('text=Validación de saldo');
-    await titulo.waitFor({ state: 'visible', timeout: 7_000 }).catch(() => undefined);
-    if (await titulo.isVisible().catch(() => false)) {
-      const modalRoot = titulo
-        .locator(
-          'xpath=ancestor::lib-modal | ancestor::p-dialog | ancestor::div[contains(@class,"p-dialog")]',
-        )
-        .first();
-      await modalRoot
-        .locator('button:has-text("Continuar")')
-        .first()
-        .evaluate((el: HTMLElement) => el.click());
-      await this.page.waitForTimeout(3_000);
-      // Tras aceptar la validación de saldo, el ajuste de inventario requiere
-      // autorización de supervisor.
-      const auth = new SupervisorAuthDialog(this.page);
-      if (await auth.modal.isVisible().catch(() => false)) {
-        await auth.autorizar();
-        await this.page.waitForTimeout(3_000);
+  }
+
+  /**
+   * Pasa a /pos-ui/pay. Devuelve la Page de pago.
+   *
+   * Si el POS responde con "Validación de saldo" (SKUs sin stock en esta caja),
+   * NO solicita ajuste de inventario: quita esos SKUs, los descarta para el
+   * resto de la corrida, repone el carrito con otros del pool y reintenta
+   * (hasta 3 rondas). Ver `reemplazarSinStock`.
+   */
+  async continuar(): Promise<PaymentPage> {
+    for (let ronda = 1; ; ronda++) {
+      await this.pulsarContinuar();
+      // Los "Cancelar"/"Continuar" que se ven detrás del modal son los del panel
+      // de resumen. Verificado 2026-11-12 en FE 1.12.0-rc.11.
+      const modalSaldo = this.validacionSaldo.first();
+      const saldoInsuficiente = await visibleEn(modalSaldo, 7_000);
+      if (!saldoInsuficiente) break;
+      if (ronda > 3) {
+        throw new Error(
+          'El POS sigue reportando "Validación de saldo" tras 3 rondas de reemplazo de SKUs sin stock. ' +
+            'Revisa el stock de la caja o corre npm run explorar:skus.',
+        );
       }
+      await this.reemplazarSinStock(modalSaldo, ronda);
     }
     const pay = new PaymentPage(this.page);
     for (let intento = 1; ; intento++) {
@@ -137,7 +199,7 @@ export class InvoicePage {
       await this.errorTransaccion.waitFor({ state: 'hidden', timeout: 15_000 }).catch(() => undefined);
       await this.fueraDeLinea.waitFor({ state: 'hidden', timeout: 90_000 }).catch(() => undefined);
       await this.page.waitForTimeout(3_000);
-      await this.continuarBtn.first().evaluate((el: HTMLElement) => el.click());
+      await clickJs(this.continuarBtn.first());
     }
     await pay.esperarCargada();
     return pay;
@@ -145,7 +207,7 @@ export class InvoicePage {
 
   /** Entrega futura: selecciona todo + autoriza supervisor + navega a /delivery. */
   async irAEntregaFuturaConAutorizacion(): Promise<DeliveryPage> {
-    await this.checkboxTodos.first().evaluate((el: HTMLElement) => el.click());
+    await clickJs(this.checkboxTodos.first());
     await clickCustom(this.entregaFuturaBtn);
     const auth = new SupervisorAuthDialog(this.page);
     await auth.autorizar();
@@ -154,9 +216,16 @@ export class InvoicePage {
     return delivery;
   }
 
+  /** Espera a que la app llegue a /pos-ui/delivery (tras autorizar por fuera). */
+  async esperarEntregaFutura(): Promise<DeliveryPage> {
+    const delivery = new DeliveryPage(this.page);
+    await delivery.esperarCargada();
+    return delivery;
+  }
+
   /** Variante que NO autoriza: útil para validar que el modal aparece (Caso 4). */
   async abrirEntregaFutura(): Promise<SupervisorAuthDialog> {
-    await this.checkboxTodos.first().evaluate((el: HTMLElement) => el.click());
+    await clickJs(this.checkboxTodos.first());
     await clickCustom(this.entregaFuturaBtn);
     return new SupervisorAuthDialog(this.page);
   }
@@ -172,16 +241,26 @@ export class InvoicePage {
   /**
    * Carga items resolviendo la "Info adicional" (IMEI) cuando el SKU la exige.
    *
-   * Tolerante a SKUs del pool que no existen o no tienen stock en el centro:
-   * si tras presionar Enter la fila del SKU no aparece en 3s, cierra el modal
-   * "Producto no encontrado", logea y salta al siguiente item.
+   * Tolerante a SKUs del pool general que no existen en esta caja: si tras
+   * presionar Enter la fila del SKU no aparece en 3s, cierra el modal
+   * "Producto no encontrado", descarta el SKU para el resto de la corrida y,
+   * con `reponer` (por defecto), lo reemplaza por otro del pool que no esté
+   * en el carrito (hasta 3 reemplazos por item pedido).
+   *
+   * El stock NO se valida aquí: desde FE 1.12.0-rc.11 el POS acepta SKUs sin
+   * stock en el carrito y lo valida al pulsar Continuar (ver `continuar()`).
    *
    * @returns los SKUs que sí quedaron en el carrito.
    */
-  async cargarCarrito(items: ItemCarrito[]): Promise<string[]> {
+  async cargarCarrito(items: ItemCarrito[], { reponer = true } = {}): Promise<string[]> {
     const cargados: string[] = [];
     const saltados: string[] = [];
-    for (const { sku, cantidad } of items) {
+    const pendientes = [...items];
+    const probados = new Set([...items.map((i) => i.sku), ...(await this.skusEnCarrito())]);
+    // Tope de reemplazos: cada SKU inexistente cuesta ~5 s.
+    let reemplazosDisponibles = items.length * 3;
+    while (pendientes.length > 0) {
+      const { sku, cantidad } = pendientes.shift() as ItemCarrito;
       await this.buscarSku.fill(sku);
       await this.page.keyboard.press('Enter');
       await this.page.waitForTimeout(2_000);
@@ -189,10 +268,10 @@ export class InvoicePage {
       const pendiente = this.infoPendiente.first();
       if (await pendiente.isVisible().catch(() => false)) {
         await pendiente.click();
-        await this.ia.homologacion.fill('HOM-2026-001');
+        await this.ia.homologacion.fill(DATOS_FIJOS.infoAdicional.homologacion);
         await this.ia.imei.fill(generarImei());
-        await this.ia.marca.fill('GENERICA');
-        await this.ia.modelo.fill('MODELO-TEST');
+        await this.ia.marca.fill(DATOS_FIJOS.infoAdicional.marca);
+        await this.ia.modelo.fill(DATOS_FIJOS.infoAdicional.modelo);
         await this.ia.continuar.first().click();
         await this.page.waitForTimeout(1_000);
       }
@@ -204,9 +283,21 @@ export class InvoicePage {
         .then(() => true)
         .catch(() => false);
       if (!filaOk) {
-        console.log(`[InvoicePage.cargarCarrito] ⚠️ SKU=${sku} no se agregó al carrito (producto inexistente o sin stock) → skip`);
         await this.cerrarProductoNoEncontrado();
+        descartarSku(sku, 'no existe en la caja');
         saltados.push(sku);
+        const reemplazo = reponer && reemplazosDisponibles > 0
+          ? skuPool().find((s) => !probados.has(s))
+          : undefined;
+        if (reemplazo) {
+          reemplazosDisponibles--;
+          probados.add(reemplazo);
+          pendientes.push({ sku: reemplazo, cantidad });
+        }
+        console.log(
+          `[InvoicePage.cargarCarrito] ⚠️ SKU=${sku} no se agregó al carrito (no existe en la caja)` +
+            (reemplazo ? ` → reemplazo ${reemplazo}` : ' → skip'),
+        );
         continue;
       }
 
@@ -224,12 +315,82 @@ export class InvoicePage {
     );
     if (cargados.length === 0) {
       throw new Error(
-        'Ningún SKU del carrito pudo agregarse. Verifica que el pool tenga ' +
-          'SKUs válidos para el centro del POS (tests/fixtures/centros.ts). SKUs probados: ' +
-          items.map((i) => i.sku).join(', '),
+        'Ningún SKU del carrito pudo agregarse. Verifica que el pool general ' +
+          '(tests/fixtures/centros.ts) tenga SKUs que existan en esta caja. SKUs probados: ' +
+          saltados.join(', '),
       );
     }
     return cargados;
+  }
+
+  /**
+   * SKUs que hoy están en el carrito, leídos de los ids de fila (`mf_sale_product_list_table_row_<sku>`).
+   * FE 1.14.0 (trace 2026-11-27, 082-104): el modal "Validación de saldo" reusa la
+   * tabla `mf_sale_product_list_table` con filas de id SIN sufijo
+   * (`mf_sale_product_list_table_row_`) → se filtran los vacíos.
+   */
+  private async skusEnCarrito(): Promise<string[]> {
+    const prefijo = 'mf_sale_product_list_table_row_';
+    const ids = await this.page
+      .locator(`[id^="${prefijo}"]`)
+      .evaluateAll((els, p) => els.map((e) => e.id.slice(p.length)), prefijo)
+      .catch(() => [] as string[]);
+    return [...new Set(ids.filter(Boolean))];
+  }
+
+  /**
+   * SKUs de `candidatos` que el modal "Validación de saldo" marca sin stock.
+   * FE 1.14.0: el modal lista TODOS los productos del carrito (columnas Cantidad,
+   * Stock, Ajuste, Entrega); los que no alcanzan llevan el chip `.stock-chip-danger`
+   * ("Sin Stock"). Por eso no basta con que el SKU aparezca en el texto del modal.
+   */
+  private async skusEnValidacion(modal: Locator, candidatos: readonly string[]): Promise<string[]> {
+    const filasSinStock = await modal
+      .locator('tbody tr')
+      .filter({ has: this.page.locator('.stock-chip-danger') })
+      .allInnerTexts()
+      .catch(() => [] as string[]);
+    if (filasSinStock.length > 0) {
+      return candidatos.filter((sku) => filasSinStock.some((t) => t.includes(sku)));
+    }
+    // Sin chips reconocibles (otra versión del modal): criterio anterior, por texto.
+    const texto = (await modal.innerText().catch(() => '')) || '';
+    return candidatos.filter((sku) => texto.includes(sku));
+  }
+
+  /**
+   * Resuelve un "Validación de saldo" sin pedir ajuste de inventario: cierra el
+   * modal con "Cancelar", quita del carrito los SKUs sin stock, los descarta
+   * para la corrida y repone el carrito.
+   *
+   * - Carrito armado con `cargarCarritoConTope` → se repone con el mismo rango.
+   * - Cualquier otro carrito (p.ej. el de una proforma) → no se repone: cambiar
+   *   sus ítems invalidaría el caso, así que falla con un mensaje de DATO.
+   */
+  private async reemplazarSinStock(modal: Locator, ronda: number): Promise<void> {
+    const sinStock = await this.skusEnValidacion(modal, await this.skusEnCarrito());
+    await clickCustom(modal.locator('button:has-text("Cancelar")').first());
+    await modal.waitFor({ state: 'hidden', timeout: 20_000 }).catch(() => undefined);
+    console.log(
+      `[InvoicePage.continuar] ronda ${ronda}: "Validación de saldo" → sin stock: ${sinStock.join(', ') || '(ninguno reconocible)'}`,
+    );
+    if (sinStock.length === 0) {
+      throw new Error(
+        '"Validación de saldo" no listó ningún SKU del carrito: no se puede reemplazar. ' +
+          'Revisa el modal en el trace.',
+      );
+    }
+    if (!this.rangoTotal) {
+      throw new Error(
+        `Sin stock en esta caja: ${sinStock.join(', ')}. Este carrito no se armó con tope ` +
+          '(p.ej. una proforma), así que no se reemplazan sus ítems.',
+      );
+    }
+    for (const sku of sinStock) {
+      descartarSku(sku, 'sin stock');
+      await this.quitarProducto(sku);
+    }
+    await this.cargarCarritoConTope(this.rangoTotal.min, this.rangoTotal.max);
   }
 
   /** Cierra el modal "Producto no encontrado" si quedó abierto tras un SKU inexistente. */
@@ -262,15 +423,26 @@ export class InvoicePage {
    * @returns los items del carrito con su cantidad final.
    */
   async cargarCarritoConTope(minTotal: number, maxTotal: number, maxIntentos = 40): Promise<ItemCarrito[]> {
-    const pool = [...skuPool()].sort(() => Math.random() - 0.5).slice(0, maxIntentos);
+    // Recordado para que `continuar()` pueda reponer con el mismo rango si
+    // aparece "Validación de saldo".
+    this.rangoTotal = { min: minTotal, max: maxTotal };
+    await this.consultarStockDelPoolUnaVez();
+    const enCarrito = new Set(await this.skusEnCarrito());
+    // Primero los SKUs con stock confirmado en esta caja; después el resto, al azar.
+    const libres = barajar(skuPool().filter((s) => !enCarrito.has(s)));
+    const pool = [
+      ...libres.filter((s) => tieneStockConocido(s)),
+      ...libres.filter((s) => !tieneStockConocido(s)),
+    ].slice(0, maxIntentos);
     const cargados: (ItemCarrito & { precio: number })[] = [];
     for (const sku of pool) {
       const antes = await this.leerTotal();
       if (antes >= minTotal) break;
       try {
-        await this.cargarCarrito([{ sku, cantidad: 1 }]);
+        // Sin reponer: este bucle ya elige el siguiente SKU del pool.
+        await this.cargarCarrito([{ sku, cantidad: 1 }], { reponer: false });
       } catch {
-        continue; // SKU inexistente o sin stock
+        continue; // SKU inexistente en la caja (ya quedó descartado)
       }
       const total = await this.leerTotal();
       if (total > maxTotal) {
@@ -298,6 +470,28 @@ export class InvoicePage {
       );
     }
     return cargados.map(({ sku, cantidad }) => ({ sku, cantidad }));
+  }
+
+  /**
+   * Una vez por corrida: consulta el stock de todo el pool en esta caja con el
+   * mismo endpoint que usa el POS al Continuar (ver tests/support/stock.ts). Los
+   * SKUs sin stock quedan descartados antes de tocar el carrito. Si la consulta
+   * no responde, se sigue con el modo al azar + "Validación de saldo".
+   */
+  private async consultarStockDelPoolUnaVez(): Promise<void> {
+    if (stockYaConsultado()) return;
+    const pool = skuPool();
+    const conStock = await consultarStock(this.page, pool);
+    if (conStock === null) {
+      // Sin sesión capturada aún o endpoint caído: se reintenta en el próximo carrito.
+      console.log('[cargarCarritoConTope] consulta de stock no disponible → SKUs al azar');
+      return;
+    }
+    marcarStockConsultado();
+    console.log(
+      `[cargarCarritoConTope] stock en esta caja: ${conStock.length} de ${pool.length} SKUs del pool ` +
+        `(${conStock.join(', ')})`,
+    );
   }
 
   /**
@@ -343,17 +537,65 @@ export class InvoicePage {
     return false;
   }
 
+  /**
+   * Pulsa Continuar sólo para que el POS valide el stock del carrito y devuelve
+   * los SKUs que reporta con saldo insuficiente. **No emite venta ni solicita
+   * ajustes**: cierra el modal con "Cancelar".
+   *
+   * Es el único oráculo de stock disponible desde la UI. FE 1.12.0-rc.11
+   * (2026-11-12): el POS dejó de impedir que un SKU sin stock entre al carrito
+   * y lo valida recién acá, con el modal "Validación de saldo", que lista
+   * exactamente los productos a ajustar. Lo usa `explorar-skus`.
+   *
+   * - `[]`      → el carrito entero tiene stock (el POS navegó a /pay y se regresó)
+   * - `[...]`   → esos SKUs no tienen stock suficiente
+   */
+  async skusSinStock(candidatos: readonly string[]): Promise<string[]> {
+    // FE 1.14.0 (verificado 2026-11-27, 082-104): sin cliente asignado, Continuar
+    // está deshabilitado, el POS no valida nada y el lote parecería "con stock".
+    if (!(await this.continuarHabilitado())) {
+      throw new Error(
+        'skusSinStock: "Continuar" está deshabilitado (¿falta asignar cliente?). ' +
+          'Sin validación del POS no se puede saber qué SKUs tienen stock.',
+      );
+    }
+    await clickJs(this.continuarBtn.first());
+    const modal = this.validacionSaldo.first();
+    const aparecio = await visibleEn(modal, 20_000);
+    if (!aparecio) {
+      // Sin modal el POS aceptó el carrito: navegó a /pay. Se vuelve sin pagar.
+      await this.page.waitForURL(/pos-ui\/pay/, { timeout: 20_000 }).catch(() => undefined);
+      if (this.page.url().includes('/pos-ui/pay')) {
+        await new PaymentPage(this.page).regresarAlCarrito(20_000);
+      }
+      return [];
+    }
+    // El modal lista sólo los productos a ajustar: los demás tienen stock.
+    const sinStock = await this.skusEnValidacion(modal, candidatos);
+    await clickCustom(modal.locator('button:has-text("Cancelar")').first());
+    await modal.waitFor({ state: 'hidden', timeout: 20_000 }).catch(() => undefined);
+    return sinStock;
+  }
+
   /** Quita una fila del carrito con el tacho de esa fila (+ confirmación si aparece). */
   async quitarProducto(sku: string): Promise<void> {
+    const eraElUltimo = (await this.skusEnCarrito()).length === 1;
     await clickCustom(this.page.locator(`#mf_sale_product_list_table_trash_${sku}`));
     await this.page.waitForTimeout(1_200);
-    await this.confirmarEliminarBtn
-      .first()
-      .evaluate((el: HTMLElement) => el.click())
-      .catch(() => undefined);
+    await clickJs(this.confirmarEliminarBtn.first()).catch(() => undefined);
     await this.page
       .locator(`#mf_sale_product_list_table_row_${sku}`)
       .waitFor({ state: 'detached', timeout: 10_000 });
+    // FE 1.14.0 (trace Caso 6, 2026-11-27, CENTRO 082-104): quitar el ÚNICO
+    // producto es "Eliminar factura": el POS borra el cliente y su buscador no
+    // responde hasta recargar (candidato D-08). Se recarga y se reasigna el mismo
+    // cliente para que el caso siga con el cliente que eligió.
+    const cliente = this.persona.ultimaAsignacion;
+    if (eraElUltimo && cliente) {
+      console.log(`[InvoicePage.quitarProducto] ${sku} era el último producto: el POS borró el cliente → recargar y reasignar`);
+      await this.recargar();
+      await this.persona.asignar(cliente.doc, cliente.tipo);
+    }
   }
 
   /** Vacía el carrito en curso (Cancelar → "Sí, eliminar"). Idempotente. */
@@ -361,13 +603,12 @@ export class InvoicePage {
     const cancelar = this.cancelarBtn.last();
     if (!(await cancelar.isVisible().catch(() => false))) return;
     // JS click: la máscara residual del panel de productos puede interceptar.
-    await cancelar.evaluate((el: HTMLElement) => el.click());
+    await clickJs(cancelar);
     await this.page.waitForTimeout(1_200);
-    await this.confirmarEliminarBtn
-      .first()
-      .evaluate((el: HTMLElement) => el.click())
-      .catch(() => undefined);
+    await clickJs(this.confirmarEliminarBtn.first()).catch(() => undefined);
     await this.page.waitForTimeout(2_500);
+    // Vaciar a propósito también borra el cliente: no reasignarlo después.
+    this.persona.olvidarAsignacion();
   }
 
   /* ============================================================================
@@ -417,6 +658,6 @@ export class InvoicePage {
   async cancelar(): Promise<void> {
     // Las máscaras residuales (modal "Recuperar..." o panel de productos)
     // interceptan incluso con force. JS click bypasa el pointer system.
-    await this.cancelarBtn.first().evaluate((el: HTMLElement) => el.click());
+    await clickJs(this.cancelarBtn.first());
   }
 }
