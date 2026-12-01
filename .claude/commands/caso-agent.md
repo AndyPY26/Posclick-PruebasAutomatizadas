@@ -47,7 +47,7 @@ Nada de esto toca el POS: corre sin permiso. Copiá comandos y salidas **literal
 
 - el comando exacto: `npx playwright test -g "Caso N:" --headed`
 - **qué datos reales mueve**: stock, caja, cupo de crédito, qué cédula usa
-- que `pretest` → `clean` **borra `evidencias/` de la corrida anterior**
+- que `clean` (`tools/clean.mjs`, se ejecuta antes de cada script de casos) **borra `evidencias/` de la corrida anterior**
 - el resultado de la rúbrica, para que la QA decida con eso a la vista
 
 **Esperá la respuesta.** Si la rúbrica no llegó a 12/12, **no pidas la corrida**: corregí primero.
@@ -82,7 +82,7 @@ Con `CANDIDATO`, llamá a `actualizar-context` y entregá el parche propuesto. *
 - Correr `npm test` (la suite entera).
 - Subir `retries`, `timeout` o `workers`; pasar a `mode: 'parallel'`; agregar `waitForTimeout`.
 - Ablandar o quitar una aserción para obtener verde.
-- Editar `context.md`, `README.md` o `ARQUITECTURA.md`.
+- Editar `context.md`, `README.md` o `docs/ARQUITECTURA.md`.
 - Escribir un valor real de credencial, cédula, trama o cupón.
 - Escribir `ACEPTADO` o marcar ✅ en §Estado conocido. Esa decisión es de la QA.
 

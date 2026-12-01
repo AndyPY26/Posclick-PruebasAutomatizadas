@@ -41,7 +41,7 @@ no se puede auditar después, y este archivo ya tiene historial de cambios de FE
 
 1. **Comprobá que no está ya.** Buscá antes de proponer:
    ```bash
-   grep -n "<selector o palabra clave>" context.md ARQUITECTURA.md README.md
+   grep -n "<selector o palabra clave>" context.md docs/ARQUITECTURA.md README.md
    ```
    Si ya está y **coincide**, no hay parche: decilo. Si ya está y **contradice** lo observado, el
    parche es un **reemplazo**, y se muestran las dos versiones lado a lado.
@@ -57,7 +57,7 @@ no se puede auditar después, y este archivo ya tiene historial de cambios de FE
 
 ## 4. Límites
 
-- **No edita `context.md`, `README.md` ni `ARQUITECTURA.md`.** Entrega el bloque listo para pegar.
+- **No edita `context.md`, `README.md` ni `docs/ARQUITECTURA.md`.** Entrega el bloque listo para pegar.
 - **No escribe un valor real** de cédula, credencial, trama de supervisor, cupón ni código de
   vendedor. En §Datos de prueba va el **nombre de la variable** de `.env` y la nota, nunca el valor.
   Las cédulas de ejemplo, enmascaradas (`******1234`).
