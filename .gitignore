@@ -8,6 +8,9 @@ test-results/
 blob-report/
 .playwright/
 
+# Snapshots y logs del MCP de Playwright (contienen DOM y consola del POS real)
+.playwright-mcp/
+
 # Logs
 *.log
 npm-debug.log*
