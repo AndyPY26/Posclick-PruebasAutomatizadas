@@ -17,7 +17,7 @@ Nunca pidas que te peguen este contenido en el chat. Lee el archivo.
 | `context.md` §Reglas críticas | las 8 reglas de ejecución del POS |
 | `context.md` §Selectores clave | mapa selector → Page Object donde vive |
 | `context.md` §Trucos no obvios | PrimeNG, swipe supervisor, modales, flujo de pago |
-| `context.md` §Estado conocido | qué caso está en verde, defectos D-01…D-07 (+ candidato D-08) |
+| `context.md` §Estado conocido | qué caso está en verde, defectos D-01…D-07 (+ candidatos D-08, D-09) |
 | `context.md` §Datos de prueba | qué variable de `.env` alimenta cada dato |
 | `docs/ARQUITECTURA.md` §3.3 | jerarquía de locators con ejemplos reales |
 | `docs/ARQUITECTURA.md` §5 | guía de modificación (agregar caso, agregar locator, agregar dato) |
@@ -144,7 +144,7 @@ tests/
 - **Si el DOM real contradice `context.md`, decilo explícitamente**: significa que `context.md` está
   desactualizado, y actualizarlo es una decisión, no un efecto colateral.
 - Un comportamiento inesperado del POS **no se declara defecto** sin contrastarlo con la tabla de
-  defectos conocidos (D-01…D-07, más el candidato D-08). D-06 ya fue un falso positivo una vez.
+  defectos conocidos (D-01…D-07, más los candidatos D-08 y D-09). D-06 ya fue un falso positivo una vez.
 - Cuando la evidencia no alcance para decidir, **pará y preguntá**. No elijas por descarte.
 
 ---
