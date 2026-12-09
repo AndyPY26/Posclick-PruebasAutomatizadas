@@ -9,12 +9,16 @@
 > **Actualizado 2026-10-29** (rama `refactor/dashboard-y-clicks`): se resolvieron
 > las dos primeras observaciones de la sección 6 — `DashboardPage` ya no depende
 > del orden de las tarjetas y el adapter de clicks quedó unificado en
-> `dataset.ts`. Las secciones 1.2, 2.3, 3.3, 5.2 y 6 reflejan ese estado.
+> `dataset.ts`. Las secciones 3.3, 5.2 y 6 reflejan ese estado.
+>
+> **Simplificado 2026-12-09:** §1 y §2 (capas, patrones, desglose clase por clase)
+> se reemplazaron por un resumen de carpetas y del flujo de una corrida. El detalle
+> anterior está en el historial de git.
 
 ## Índice
 
-1. [Arquitectura y patrones de diseño](#1-arquitectura-y-patrones-de-diseño)
-2. [Desglose por clase y módulo](#2-desglose-por-clase-y-módulo)
+1. [Carpetas del proyecto](#1-carpetas-del-proyecto)
+2. [Cómo se complementan y cómo funciona una corrida](#2-cómo-se-complementan-y-cómo-funciona-una-corrida)
 3. [Variables, locators y estado](#3-variables-locators-y-estado)
 4. [Tipado y características de TypeScript](#4-tipado-y-características-de-typescript)
 5. [Guía rápida de modificación](#5-guía-rápida-de-modificación)
@@ -22,353 +26,89 @@
 
 ---
 
-# 1. Arquitectura y patrones de diseño
+# 1. Carpetas del proyecto
 
-## 1.1 Capas
+## 1.1 Raíz: configuración y arranque
 
-```
-playwright.config.ts ──► dotenv + flags de argv (process.env)
-        │
-        ├─ global-setup.ts ──────────► precondición global (caja abierta, centro detectado)
-        │
-        └─ workers (1) ──► tests/pos-flujos-avanzados.spec.ts   ← CAPA DE INTENCIÓN
-                                │  (solo lenguaje de negocio, cero selectores)
-                                ▼
-                     tests/fixtures/pos.fixture.ts               ← COMPOSITION ROOT / DI
-                                │  (arma el grafo de Page Objects por test)
-                                ▼
-                     tests/pages/*.ts                            ← PAGE OBJECTS
-                                │  (único lugar con selectores y DOM)
-                                ├─ pages/components/*.ts         ← COMPONENT OBJECTS
-                                ▼
-                     tests/support/dom.ts                        ← UTILIDADES DOM GENÉRICAS
-                                ▼
-                     tests/fixtures/dataset.ts + centros.ts      ← DATOS PUROS (sin DOM)
-                       (+ skus.json: pool general de SKUs)
-```
+| Archivo | Rol |
+|---|---|
+| `playwright.config.ts` | Reglas de ejecución: `workers: 1`, `retries: 0`, video siempre, trace y screenshot solo en fallo. Carga el `.env` (dotenv) y apunta al `globalSetup` |
+| `global-setup.ts` | Corre una vez antes de todo: login SSO → detecta el centro (`CAJA_ACTUAL`) → libera entregas de caja pendientes → abre caja |
+| `.env` / `.env.example` | Credenciales y datos sensibles (cédulas, trama del supervisor, cupones). El `.env` no se versiona; el `.example` documenta qué variables existen |
+| `context.md` | Fuente de verdad viva: selectores, trucos, estado de cada caso, defectos |
+| `CLAUDE.md` | Reglas no negociables para cualquier sesión de Claude |
+| `sync.ps1` | Copia el repo (incluido el `.env`) al servidor `pos4-dev` para correr allá |
+| `.mcp.json` | Configura el MCP de Playwright con el que se explora el POS en vivo |
 
-La regla de dependencia es unidireccional: **spec → fixture → pages → support/dom
-→ dataset**. Desde el 2026-11-27 `dataset.ts` ya no recibe ningún `Page`: las
-utilidades de DOM (`clickCustom`, `clickJs`, `visibleEn`, `neutralizarOverlays`,
-`porTexto`, `cerrarDialogos`, `mockImpresion`, `evidencia`) viven en
-`tests/support/dom.ts`.
+## 1.2 `tests/`: la suite
 
-## 1.2 Patrones implementados
+| Carpeta | Rol |
+|---|---|
+| `pos-flujos-avanzados.spec.ts` | Los 7 casos. Solo intención de negocio en `test.step`, cero selectores |
+| `fixtures/` | **Datos y preparación.** `skus.json` = pool general de SKUs · `centros.ts` = datos por centro (oferta, crédito, rango de efectivo) · `dataset.ts` = credenciales perezosas y aleatoriedad sembrada (`E2E_SEED`) · `pos.fixture.ts` = deja cada test en Facturación (mock de impresión + login + caja) |
+| `pages/` | **Page Objects**: una clase por pantalla o modal (Login, Dashboard, Invoice, Payment, Delivery, SupervisorAuth…) y `components/` para piezas reutilizables (buscador de persona, formulario de Crédito PYCCA). Todos los selectores viven aquí |
+| `support/` | **Utilidades transversales.** `dom.ts` resuelve las mañas de PrimeNG (`clickCustom`, `clickJs`, `mockImpresion`…) · `stock.ts` consulta el stock de la caja con el mismo endpoint que usa el POS (solo lectura, no reserva) para elegir SKUs con stock |
+| `utils/` | `explorar-skus.spec.ts`: herramienta para cosechar SKUs (proyecto "utilidades"), no un caso |
 
-| Patrón | Dónde | Implementación concreta |
-|---|---|---|
-| **Page Object Model** | `tests/pages/*.ts` | Clase por pantalla, `constructor(private readonly page: Page)`, locators como campos `private readonly`, métodos de acción asíncronos. |
-| **Component Object** | `PersonSearchComponent.ts`, `CreditoPyccaForm` (`PaymentPage.ts:291`) | Componentes reutilizables compuestos *dentro* de Pages. `PersonSearchComponent` se instancia en `InvoicePage:63` y `DeliveryPage:21` — mismos IDs en dos rutas distintas, por eso todos sus locators llevan `:visible`. |
-| **Factory Method / navegación fluida** | `DashboardPage:40-66`, `InvoicePage:84`, `InvoicePage:161` | Un método de navegación **devuelve la Page de destino ya cargada**: `irAFacturacion(): Promise<InvoicePage>`, `continuar(): Promise<PaymentPage>`. El test nunca hace `new XPage(page)`. |
-| **Fixture / Dependency Injection** | `pos.fixture.ts:37-54` | `base.extend<Fixtures>` inyecta `pos: { page, dashboard, invoice }` ya autenticado y posicionado. Es el *composition root*: el único sitio donde se instancian `LoginPage` y `DashboardPage` para los tests. |
-| **Template Method (informal)** | Todas las Pages | Contrato implícito `esperarCargada(): Promise<void>` que valida URL + un elemento ancla. Quien navega llama siempre a ese método. |
-| **Pool general + descarte en runtime** | `centros.ts` (`SKU_POOL`), `dataset.ts` (`skuPool()`, `descartarSku()`) | Un único pool de SKUs para todas las cajas (desde 2026-11-27). Lo que no existe o no tiene stock en la caja se descarta al detectarlo y se reemplaza (`InvoicePage`). Oferta y crédito se resuelven por centro con `datosCentro(centro)` desde el `.env`. |
-| **Lazy initialization** | `dataset.ts` (`CREDENCIALES`), `centros.ts` (`datosCentro`) | `get` en objetos literales: la variable de entorno se lee **al usarla**, no al importar el módulo. |
-| **Null Object / fallo controlado** | `BoxOpeningPage.ultimoRechazo:24`, `PrintHistoryPage.sinDocumentosVisto:21` | Estado mutable de instancia usado como canal de retorno secundario hacia el caller/assert. |
-| **Adapter de clicks** | `clickCustom` (`tests/support/dom.ts`, antes en `dataset.ts`) | Helper único, compartido por las 4 clases que lo necesitaban: traduce "click lógico" → `querySelector('button').click()` en el DOM, saltando wrappers `lib-button`/`p-button` y máscaras PrimeNG, con fallback a `click({ force: true })`. |
+## 1.3 Soporte y salida
 
-## 1.3 Flujo de ejecución completo
-
-```
-npm test
- └─ npm run clean (tools/clean.mjs)        borra evidencias/, recrea test-results/
- └─ playwright test
-     1. Carga playwright.config.ts en el proceso main
-        · dotenv.config({quiet:true})          → .env entra a process.env
-        · proyecto "utilidades" solo si argv lo pide (npm run explorar:skus)
-     2. globalSetup (global-setup.ts) — navegador PROPIO, descartable
-        · mockImpresion(page)                  → window.print = noop
-        · LoginPage.loginSSO()                 → Azure AD, 3 reintentos por pantalla
-        · DashboardPage.leerCentro()           → "CENTRO 004-112" → "004-112"
-        · resolverCentro()                     → valida modo estricto/automático + datos
-        · process.env.CAJA_ACTUAL = caja       ← ESTADO GLOBAL CROSS-PROCESO
-        · DashboardPage.asegurarCajaAbierta()  → hasta 5 ciclos: desbloquear → apertura
-        · browser.close()
-     3. Playwright forkea el worker (1 solo) → HEREDA process.env, incluido CAJA_ACTUAL
-     4. Por cada test (describe en mode:'serial'):
-        · test.skip() de describe se evalúa ANTES de los fixtures (Casos 2 y 5)
-        · fixture `pos`: mockImpresion → loginSSO → asegurarCajaAbierta → irAFacturacion
-          ⚠️ cada test hace login completo: contexto y sesión nuevos, aislamiento total
-        · cuerpo del test → Page Objects → DOM
-        · teardown del fixture: Playwright cierra el context (no hay lógica propia)
-     5. Reporters: list (consola) + html (evidencias/html-report) + json (resultados.json)
-        · video: 'on' siempre · trace y screenshot solo en fallo
-```
-
-Dos decisiones no negociables documentadas en `playwright.config.ts:13-22`:
-
-- **`workers: 1` + `fullyParallel: false` + `mode: 'serial'`** — todos los casos tocan la misma caja física del POS.
-- **`retries: 0`** — un reintento generaría transacciones duplicadas reales (stock, cupo de crédito, caja).
-
-`mode: 'serial'` añade algo importante: **si un caso falla, los siguientes se marcan
-como skipped**, no se ejecutan.
+| Carpeta | Rol |
+|---|---|
+| `docs/` | Guías: este archivo, `PLANTILLA-CASO-NUEVO.md`, `generar-casos.md`, `acceso-ssh.md` (túneles) |
+| `tools/clean.mjs` | Borra `evidencias/` antes de cada corrida |
+| `evidencias/` | Salida de cada corrida: videos, traces, capturas, reporte HTML. No se edita |
+| `.claude/` | Skills (mapear pantalla, generar caso, diagnosticar fallo, actualizar context) y el comando `/caso-agent` que las encadena |
+| `.playwright-mcp/` | Logs de consola de las exploraciones con el MCP |
 
 ---
 
-# 2. Desglose por clase y módulo
+# 2. Cómo se complementan y cómo funciona una corrida
 
-## 2.1 Configuración y arranque
+## 2.1 Diagrama
 
-### `playwright.config.ts`
+```
+.env ──► dataset.ts / centros.ts ──┐
+                                   ▼
+global-setup ──► pos.fixture ──► spec (intención de negocio)
+ (login+caja)   (mock+Facturación)   │
+                                     ▼
+                          pages/ (selectores) ──► support/dom.ts, stock.ts
+                                     │
+                                     ▼
+                              POS real :4200
+                                     │
+                                     ▼
+                     evidencias/ ──► skills (diagnóstico) ──► context.md (firma QA)
+```
 
-Carga `.env` en el proceso main (clave: los workers heredan `process.env`, no
-re-ejecutan dotenv). Define dos proyectos: `chromium-pos` (los casos; ignora
-`tests/utils/**`) y `utilidades` (solo `tests/utils/**`), que **solo existe si el
-comando lo pide por nombre** (`npm run explorar:skus` → `--project=utilidades`).
-Así `npx playwright test` a secas nunca corre la utilidad.
+La dependencia es unidireccional: **spec → fixture → pages → support → dataset**.
+`dataset.ts` no recibe ningún `Page`: solo datos.
 
-`timeout: 15 min` por test y `expect.timeout: 20 s` responden a que cada caso
-incluye login SSO + apertura de caja + varias llamadas al backend real.
+## 2.2 Paso a paso de una corrida
 
-### `global-setup.ts`
+1. **`npm test`** ejecuta primero `tools/clean.mjs` → se pierde la evidencia anterior.
+2. **Datos:** el `.env` alimenta `fixtures/`, que entrega SKUs, cédulas y datos del centro.
+   Las variables se leen al usarlas, no al importar.
+3. **Preparación global:** `global-setup.ts` (navegador propio, descartable) hace login,
+   publica `CAJA_ACTUAL` y deja la caja abierta. El único worker hereda esa variable.
+4. **Por cada test** (en `mode: 'serial'`):
+   - el `test.skip` de datos del centro (Casos 2 y 5) se evalúa **antes** del fixture;
+   - el fixture `pos` hace mock de impresión → login completo → caja → Facturación;
+   - el spec dice *qué* hacer, `pages/` sabe *dónde* y `support/` sabe *cómo* (PrimeNG).
+5. **Resultado:** reporters `list` + `html` + `json`; video siempre, trace solo en fallo.
+   Si un caso falla, los siguientes del `describe` serial se marcan como skipped.
+6. **Cierre del ciclo:** rojo → `diagnosticar-fallo-pos`; verde → `actualizar-context`
+   propone el parche y la QA lo firma en `context.md`.
 
-Único lugar que corre **una vez** por suite. Su contrato:
+## 2.3 Por qué está separado así
 
-- **Entrada:** `FullConfig` (de ahí saca `baseURL`).
-- **Efecto lateral crítico:** `process.env.CAJA_ACTUAL`.
-- **Falla temprano y con mensaje accionable:** `resolverCentro()` distingue dos
-  fallos — no se leyó el centro, o centro ≠ `E2E_CENTRO_ESPERADO` — y cada mensaje
-  dice exactamente qué hacer. Desde 2026-11-27 **cualquier centro es válido**: ya
-  no existe la lista de centros soportados; solo informa si los Casos 2/5 se
-  saltarán por falta de oferta/crédito en el `.env`.
+- Cambia un selector → solo `pages/`.
+- Cambia un dato → solo `.env` / `fixtures/`.
+- Cambia una maña de PrimeNG → solo `support/dom.ts`.
+- El spec queda estable mientras no cambie la regla de negocio.
 
-## 2.2 Datos
-
-### `tests/fixtures/centros.ts`
-
-Separa datos **no sensibles versionables** (el pool de SKUs, en código) de
-**datos de clientes reales** (cédulas, cupones, en `.env`).
-
-- `SKU_POOL`: **pool general** de SKUs (367, unión de los cosechados en 004-150 y
-  004-112), válido para cualquier caja. No todos existen o tienen stock en todas:
-  eso se resuelve en ejecución (ver `InvoicePage`).
-- `prefijo('004-150')` → `'E2E_004_150_'` — convención que liga centro ↔
-  variables de entorno.
-- `datosCentro(centro)` devuelve `oferta` y `credito` como **getters**: se evalúan
-  al leerlos, así el módulo puede importarse sin `.env` cargado (lo hace
-  `playwright test --list`). Funciona para cualquier centro, sin registrarlo.
-- `vigente` de la oferta sale de `E2E_<centro>_OFERTA_VIGENTE=true` (por defecto
-  `false` → el Caso 2 se salta).
-
-### `tests/fixtures/dataset.ts`
-
-Cuatro responsabilidades:
-
-1. **Resolución de datos del centro:** `cajaActual()`, `datosCaja()`, `skuPool()`.
-   Son **funciones, no constantes** — razón documentada en el encabezado:
-   `globalSetup` importa este módulo *antes* de que exista `CAJA_ACTUAL`, y una
-   constante evaluada al importar reventaría. `skuPool()` devuelve el pool general
-   **menos los SKUs descartados** en la corrida (`descartarSku(sku, motivo)`, un
-   `Map` de módulo: con `workers: 1` vale para todos los casos de la corrida).
-2. **Credenciales:** `CREDENCIALES` con getters perezosos sobre `envRequerida()`.
-   Consecuencia de diseño: *una variable faltante rompe solo el caso que la usa*,
-   con un mensaje que nombra la variable.
-3. **Generadores de datos:** `generarCarrito()` (10-12 SKUs, cantidad 2-5),
-   `tomarCedulas(n)`, `generarImei()` — todos con `aleatorio()`/`barajar()`, un
-   mulberry32 sembrado con `E2E_SEED` (o al azar). La semilla se imprime al primer
-   uso: con ella se repite un rojo con el mismo carrito.
-4. **Parsers y valores fijos:** `montoDe()` (`"$1,234.56"` → `1234.56`),
-   `numeroDeCuotas()`, `enmascarar()`, `rangoEfectivo()` y `DATOS_FIJOS`
-   (teléfono de entrega, datos sintéticos de "Info adicional").
-
-### `tests/fixtures/pos.fixture.ts`
-
-Expone tres fixtures. `loginPage` y `dashboardPage` son instancias sueltas;
-**`pos` es el que usan todos los casos**: ejecuta mock de impresión → login →
-`asegurarCajaAbierta()` → `irAFacturacion()` y entrega `{ page, dashboard, invoice }`.
-Exporta también `expect` reexportado, para que los specs importen todo de un solo módulo.
-
-## 2.3 Page Objects
-
-### `LoginPage.ts` — el más defensivo del repo
-
-Tres bucles de reintento independientes, cada uno con una causa real documentada y fechada:
-
-- `clickBotonSSO()` (53): si el POS perdió la nube reemplaza el botón de Microsoft
-  por "Iniciar Sesión Local". Detecta el caso, recarga `/login` hasta 3 veces y
-  falla con el motivo exacto.
-- `ingresarPassword()` (87): Microsoft vacía el campo durante la animación.
-  Verifica con `inputValue()` que la escritura cuajó antes de hacer submit;
-  nunca loguea el valor.
-- `diagnosticoDashboard()` (116): si el dashboard no carga, **lee el encabezado
-  del POS** (fuera de línea / centro / versión FE) y construye un mensaje de
-  causa probable en lugar de un timeout opaco.
-
-Devuelve `void`; el estado de éxito es "el primer botón IR es visible".
-
-### `DashboardPage.ts` — orquestador de precondiciones
-
-Los módulos se seleccionan por el **título visible de la tarjeta** vía
-`tarjetaIr(titulo)`: filtra `p-panel.custom-panel-dashboard` por su encabezado
-exacto y toma el `button:has-text("IR")` de adentro. Reemplaza al antiguo
-`.nth(0/3/4/8)`, que se rompía en silencio si el POS reordenaba o habilitaba
-módulos. Verificado contra el DOM real el **2026-10-29**: las 15 tarjetas
-comparten `id="button_button.go"` en su botón "IR" y el `pn_id_NN` del panel lo
-autogenera PrimeNG, así que no hay ningún id utilizable — el título es el único
-anclaje estable.
-
-Métodos clave:
-
-- `goto()` (25): navega y **neutraliza overlays** poniendo `pointer-events:none`
-  a `.p-dialog-mask`, `.p-overlay-mask`, `lib-pending-orphan-payments`,
-  `#loader-custom-overlay`.
-- `clickPorTexto(patron)` (95): consecuencia directa de lo anterior — como
-  `pointer-events:none` se hereda a los botones del modal, un click de mouse ya
-  no llega, así que busca el `<button>` por texto en el DOM y lo clickea por JS.
-  Devuelve `boolean` (si encontró botón).
-- `resolverBloqueos()` (112): limpia estado sucio de corridas abortadas —
-  "Entregas de caja pendientes" → procesar con auth supervisor; "Factura en curso"
-  → navegar al carrito (volviendo desde `/pay` si hace falta) y vaciarlo.
-- `asegurarCajaAbierta()` (144): bucle de 5 intentos. Prueba Facturación como
-  *sonda* de caja abierta; si no navega a `/pos-ui/invoice`, va a Apertura. Si
-  `BoxOpeningPage.ultimoRechazo` dice "no ha sido entregada", **aborta con mensaje
-  accionable en vez de intentar la entrega a ciegas** (línea 168, con la
-  justificación del cambio de FE).
-- `leerCentro()` (186): `Promise<string | null>`, extrae `\d{3}-\d{3}`.
-
-### `BoxOpeningPage.ts`
-
-Tres pre-pasos condicionales (`*SiAplica`) antes de la apertura: reversar pagos
-huérfanos, procesar entrega pendiente, autorizar supervisor.
-
-`aperturarCaja(): Promise<boolean>` (111) es el ejemplo más sólido de
-sincronización del repo: **no espera un elemento, espera la respuesta HTTP**.
-Arma `waitForResponse(POST /api/pos/v1/open)` *antes* de clickear, y luego discrimina:
-
-- `204` → éxito, limpia `ultimoRechazo`, `true`.
-- `>= 400` → lee `body.message` a `ultimoRechazo` y **retorna `false` sin
-  reintentar** (un rechazo de negocio no se arregla reclickeando).
-- sin respuesta → reintenta hasta 3 veces (el primer click a veces no dispara
-  nada porque Angular aún está bindeando).
-
-### `InvoicePage.ts` — la clase central
-
-Locators organizados en tres bloques: privados, públicos (para asserts desde el
-spec: `valorDescuento`, `totalValor`, `carritoVacio`) y un objeto anidado `ia`
-para el modal de "Info adicional"/IMEI.
-
-Métodos destacados:
-
-- **`cargarCarrito(items): Promise<string[]>`** (195) — **devuelve los SKUs que
-  realmente entraron**, no los que se pidieron. Por cada ítem: escribe SKU + Enter
-  → resuelve el modal IMEI si aparece → verifica que exista
-  `#mf_sale_product_list_table_row_<sku>` en 3 s → si no, cierra "Producto no
-  encontrado" y lo salta. Solo lanza excepción si **ningún** SKU entró. Este
-  contrato es el que permite al Caso 1 afirmar solo sobre `cargadosA`.
-
-- **`cargarCarritoConTope(min, max, maxIntentos=40): Promise<ItemCarrito[]>`** (278)
-  — algoritmo greedy con backtracking de un paso. Los precios **no están en el
-  dataset**, así que los descubre: agrega 1 unidad, lee el total real, y si se
-  pasa de `max` quita ese SKU. Si el pool se agota bajo `min`, llama a
-  `subirCantidadHastaMinimo()` (325), que calcula unidades con el precio unitario
-  inferido y **corrige leyendo el valor que el POS dejó en el input**
-  (`real = inputValue()`), porque el POS recorta por stock. Existe para esquivar
-  el defecto D-07 (tope de $2.000 por pago en efectivo).
-
-- **`continuar(): Promise<PaymentPage>`** (84) — es una máquina de estados, no un
-  click. Secuencia: cerrar modal de descuentos de cliente → JS-click Continuar →
-  reintentar si el modal reapareció → si sale "Validación de saldo" (stock
-  insuficiente), `reemplazarSinStock()`: Cancelar, quitar y descartar los SKUs
-  listados y reponer con `cargarCarritoConTope` en el mismo rango, hasta 3 rondas
-  (desde 2026-11-27 **ya no** pulsa "Solicitar ajuste" ni autoriza supervisor) →
-  esperar `/pos-ui/pay` con hasta 3 reintentos ante el error "No se pudo generar
-  la transacción", esperando a que el POS vuelva en línea.
-
-- **`cargarCarrito(items, { reponer = true })`** — un SKU que no aparece en el
-  carrito (no existe en la caja) se descarta y, con `reponer`, se reemplaza por
-  otro del pool que no esté en el carrito (máx. 3 reemplazos por ítem).
-  `cargarCarritoConTope` lo llama con `reponer: false` porque elige el siguiente
-  SKU por su cuenta.
-
-- `suspender()` (392), `esperarSuspenderDeshabilitado()` (403),
-  `abrirRecuperarSuspendida()` vs `abrirRecuperarSuspendidaRaw()` (407/414).
-  La diferencia entre estas dos últimas es sutil y deliberada: la primera
-  **espera** que el modal cargue (falla si no hay); la *Raw* solo espera 2,5 s y
-  devuelve el diálogo, para poder afirmar sobre un modal vacío.
-
-- `irAEntregaFuturaConAutorizacion()` vs `abrirEntregaFutura()` (161/172): misma
-  acción, pero la segunda **no autoriza** y devuelve el `SupervisorAuthDialog`
-  para que el Caso 4 valide el modal en sí.
-
-### `PaymentPage.ts` + `components/CreditoPyccaForm.ts`
-
-Desde el 2026-11-27 `CreditoPyccaForm` vive en su propio archivo de
-`pages/components/` (`PaymentPage.ts` lo reexporta por compatibilidad).
-
-**`PaymentPage`** resuelve el cobro en efectivo:
-
-- `leerResumen()` (78) — el summary panel no tiene IDs: ejecuta un `page.evaluate`
-  que recorre los `<h2>` del panel como pares etiqueta/valor y toma `<h1>` como
-  pendiente. Detalle fino: el `<h1>` muestra **valor absoluto**, así que infiere
-  el signo comparando `registrado > total` para detectar sobrepago (línea 93).
-  Devuelve `{ total, registrado, descuento, pendiente }`.
-- `registrarEfectivoHastaCubrir()` (156) — bucle hasta 15 iteraciones que converge
-  el pendiente a 0, troceando pagos en montos de máximo $2.000. Maneja el caso del
-  cliente colaborador: al elegir EFECTIVO se aplica 10 % de descuento *después* de
-  registrar el pago → pendiente negativo → borra los pagos y repaga.
-- `pagarEnEfectivo()` (201) — dos bucles anidados: hasta 3 rondas de "cubrir +
-  Continuar + resolver modal de regalo" (el regalo **suma** su precio al total y
-  deselecciona el método de pago), y luego hasta 10 ciclos de "Procesando Pago" →
-  "Registro de pago en efectivo". Cierra con
-  `expect(transaccionFinalizada).toBeVisible({timeout: 90_000})`.
-
-**`CreditoPyccaForm`** (291) encapsula el formulario de crédito directo:
-
-- `abrirSelect()` (324): los `p-select` tienen `appendTo="body"` y el click de
-  mouse lo intercepta el layout → se abren con `focus()` sobre `[role=combobox]` + Enter.
-- `habilitarFinancing()` (382): el plan de cuotas se pide con el **blur** del campo
-  "Valor a pagar", no con el input. Por eso arma un
-  `waitForResponse(/installments-plan/)` y recién después presiona Tab.
-- `pressSequentially` en lugar de `fill` para los `p-inputnumber` (línea 393):
-  `fill` cambia el texto pero **no sincroniza el modelo de Angular**. El mismo
-  problema está documentado en `DeliveryPage.incrementar():63`, donde fue la causa
-  del falso defecto D-06.
-- `seleccionarFinanciamiento(cuotas=3)` (407): degradación en cascada — busca el
-  plazo exacto, si no el primero con más de 1 cuota, si no el índice 0.
-
-### `DeliveryPage.ts`
-
-- `configurarEntregaMinima(carrito)` (80) — recorre los SKUs hasta encontrar uno
-  asignable: sube "Entrega" con el botón `+`, espera `check-inventory`, detecta
-  "No se encontraron tiendas", y **verifica el efecto real** comparando
-  `totalUnidades()` antes/después. Si ninguno sirve, lanza un error que lista los
-  SKUs probados y los que quedaron sin tiendas.
-- `elegirFechaEntrega()` (156) — 3 intentos de abrir el datepicker y avance de mes
-  si no hay días habilitados.
-
-### Diálogos (`SupervisorAuthDialog`, `SuspendedTxDialog`, `CargarFacturaDialog`, `PrintHistoryPage`, `BoxDeliveryPage`)
-
-- `SupervisorAuthDialog.autorizar()` (25) — el input visible es `readonly`; hay que
-  escribir en el real oculto `#admin_authorization_card_scan_input`, con `%` inicial
-  y `\n` final, más Enter. Sin el `%`, el POS responde "Formulario incompleto".
-- `SuspendedTxDialog.esperarVisible()` (29) — acota el locator al `.p-dialog` porque
-  el aviso "No se encontraron transacciones suspendidas…" contenía el mismo texto,
-  y espera a que **la tabla termine de cargar** (`radios.first().or(sinDatos.first())`),
-  ya que contar radios apenas aparece el título daba 0.
-- `PrintHistoryPage.imprimirConAutorizacion()` (35) — patrón de **captura de evento
-  efímero**: arranca la promesa del aviso *antes* de autorizar y guarda el resultado
-  en `sinDocumentosVisto`, porque el mensaje dura pocos segundos.
-
-## 2.4 Specs
-
-**`tests/pos-flujos-avanzados.spec.ts`** — casos 1 a 7 (el 2 y el 5 condicionales).
-Los tests son declarativos: no hay un solo selector.
-
-Técnica importante en Casos 2 y 5 (líneas 115 y 259): se envuelven en un
-`test.describe(() => {...})` **anónimo** solo para alojar un
-`test.skip(callback, motivo)`. El callback se evalúa **antes de los fixtures**,
-de modo que un caso saltado **no ejecuta el login**. Es la forma correcta de
-condicionar por dato sin pagar 1-2 minutos de SSO.
-
-Helper local `buscarCedulaConCreditoUtilizable()` (431): está en el spec, no en la
-Page, porque es lógica de *setup del caso* (itera cédulas, abre y cierra dropdowns).
-Enmascara las cédulas en los logs (`enmascarar()`, 473) — son datos de clientes reales.
-
-**`tests/utils/explorar-skus.spec.ts`** — herramienta de mantenimiento, no un caso.
-Reporta qué SKUs del pool general existen y tienen stock en la caja actual (por
-lotes, validando con `invoice.skusSinStock()`) y escribe `evidencias/skus-<centro>.json`.
-La suite no lo necesita para correr en una caja nueva. Se auto-salta salvo que se
-invoque explícitamente.
+Las decisiones no negociables (`workers: 1`, `retries: 0`, mock de impresión antes de
+navegar) están en `playwright.config.ts` y en `CLAUDE.md` §2.
 
 ---
 
@@ -699,7 +439,7 @@ De las tres observaciones del análisis original, las dos primeras ya están
 resueltas (2026-10-29, rama `refactor/dashboard-y-clicks`):
 
 - ~~**`DashboardPage` depende de posiciones (`.nth(0/3/4/8)`).**~~ **Resuelto.**
-  Las tarjetas se ubican por su título visible con `tarjetaIr(titulo)` (ver 2.3).
+  Las tarjetas se ubican por su título visible con `tarjetaIr(titulo)` (ver `DashboardPage.ts`).
   Se inspeccionó el DOM real del POS el 2026-10-29 para descartar ids propios:
   los 15 botones "IR" comparten `id="button_button.go"` y los `pn_id_NN` del
   panel son autogenerados por PrimeNG. Smoke test en el POS: los 4 locators
