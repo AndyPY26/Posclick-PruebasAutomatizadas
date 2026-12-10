@@ -5,7 +5,7 @@ description: Explora una pantalla del POS con el MCP de Playwright y propone loc
 
 # Mapear una pantalla del POS con el MCP
 
-> Es la **vuelta 1** del flujo de dos vueltas (`README.md` §Flujo híbrido). Separar exploración de
+> Es la **vuelta 1** del flujo de dos vueltas (`docs/generar-casos.md` §Flujo híbrido). Separar exploración de
 > generación da mejores resultados que pedir todo junto. Esta skill **solo explora**: no escribe
 > `.spec.ts`, no escribe Page Objects y no toca `context.md`.
 

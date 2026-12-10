@@ -54,7 +54,7 @@
 
 | Carpeta | Rol |
 |---|---|
-| `docs/` | Guías: este archivo, `PLANTILLA-CASO-NUEVO.md`, `generar-casos.md`, `acceso-ssh.md` (túneles) |
+| `docs/` | Guías: este archivo, `OPERACION.md` (centros, SKUs, fallas toleradas), `PLANTILLA-CASO-NUEVO.md`, `generar-casos.md`, `acceso-ssh.md` (túneles) |
 | `tools/clean.mjs` | Borra `evidencias/` antes de cada corrida |
 | `evidencias/` | Salida de cada corrida: videos, traces, capturas, reporte HTML. No se edita |
 | `.claude/` | Skills (mapear pantalla, generar caso, diagnosticar fallo, actualizar context) y el comando `/caso-agent` que las encadena |
