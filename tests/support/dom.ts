@@ -91,7 +91,11 @@ export async function mockImpresion(page: Page): Promise<void> {
   });
 }
 
-/** Captura de pantalla completa en `evidencias/<nombre>.png`. */
+/**
+ * Captura de pantalla completa en la carpeta de la corrida actual:
+ * `evidencias/corridas/<fecha_hora>/<nombre>.png` (la fija playwright.config.ts).
+ */
 export async function evidencia(page: Page, nombre: string): Promise<void> {
-  await page.screenshot({ path: `./evidencias/${nombre}.png`, fullPage: true });
+  const carpeta = process.env.E2E_CORRIDA_DIR ?? './evidencias';
+  await page.screenshot({ path: `${carpeta}/${nombre}.png`, fullPage: true });
 }

@@ -47,7 +47,7 @@ e2e/
 ├── CLAUDE.md              # reglas no negociables para el asistente
 ├── sync.ps1               # copia el repo al servidor pos4-dev
 ├── docs/                  # arquitectura, operación, casos nuevos, acceso SSH
-├── tools/clean.mjs        # borra evidencias/ antes de cada corrida
+├── tools/                 # clean.mjs (borra evidencias) · report.mjs (abre el último reporte)
 ├── .claude/               # skills y el agente /caso-agent
 ├── tests/
 │   ├── pos-flujos-avanzados.spec.ts  # los 7 casos: solo intención de negocio
@@ -55,7 +55,7 @@ e2e/
 │   ├── pages/             # Page Objects: una clase por pantalla; aquí viven los selectores
 │   ├── support/           # dom.ts (mañas de PrimeNG) · stock.ts (consulta de stock)
 │   └── utils/             # explorar-skus: utilidad de datos, no es un caso
-└── evidencias/            # videos, traces, capturas, reporte HTML (generado)
+└── evidencias/corridas/   # una carpeta por corrida: videos, traces, capturas, reporte (generado)
 ```
 
 | Capa | Responsabilidad | Se toca cuando… |
@@ -70,14 +70,14 @@ e2e/
 ```mermaid
 flowchart TD
     ENV[".env"] --> DATA["fixtures/<br/>dataset.ts · centros.ts · skus.json"]
-    CLEAN["npm test → tools/clean.mjs<br/>(borra evidencias/)"] --> GS
+    RUN["npm test / test:casoN"] --> GS
     GS["global-setup.ts<br/>login SSO · CAJA_ACTUAL · abre caja"] --> FIX
     FIX["fixture pos<br/>mock impresión · login · Facturación"] --> SPEC
     DATA --> SPEC["spec<br/>intención de negocio"]
     SPEC --> PAGES["pages/<br/>selectores"]
     PAGES --> SUP["support/<br/>dom.ts · stock.ts"]
     SUP --> POS[("POS real :4200")]
-    POS --> EVI["evidencias/<br/>video · trace · reporte"]
+    POS --> EVI["evidencias/corridas/fecha_hora/<br/>video · trace · reporte"]
     EVI --> RES{"¿Resultado?"}
     RES -- rojo --> DIAG["diagnosticar-fallo-pos"]
     RES -- verde --> ACT["actualizar-context"]
@@ -86,7 +86,7 @@ flowchart TD
 
 ## 4. Cómo corre un test
 
-1. **`npm test`** (o `test:casoN`) ejecuta primero `clean`: se pierde la evidencia anterior.
+1. **`npm test`** (o `test:casoN`) crea `evidencias/corridas/<fecha_hora>/`: la evidencia anterior se conserva.
 2. **Datos:** el `.env` alimenta `fixtures/` (SKUs, cédulas, datos del centro). Se leen al usarse.
 3. **Setup global:** `global-setup.ts` hace login, publica `CAJA_ACTUAL`, libera entregas de caja
    pendientes y deja la caja abierta.
@@ -147,7 +147,8 @@ npm run typecheck              # chequeo de tipos, sin tocar el POS
 npm run test:caso6             # un caso (caso1 … caso7)
 npm run test:caso6 -- --headed # un caso viendo el navegador
 npm test                       # los 7 casos (serial: se detiene en el primer fallo)
-npm run report                 # reporte HTML con videos y traces
+npm run report                 # reporte HTML de la última corrida
+npm run clean                  # borra la evidencia de todas las corridas
 ```
 
 Si los túneles se caen (*"Address already in use"* al reabrir): `Get-Process ssh | Stop-Process`.
@@ -204,19 +205,24 @@ Máximo 3 intentos; el permiso vale para **una** corrida. Entrada de ejemplo:
 
 | Salida | Dónde | Cuándo |
 |---|---|---|
-| Salida | Dónde | Cuándo |
+Cada corrida tiene su carpeta `evidencias/corridas/<fecha_hora>/` (ej. `2026-12-10_15-42-07`):
+
+| Salida | Dentro de la carpeta de la corrida | Cuándo |
 |---|---|---|
-| Video | `evidencias/test-results/<caso>/video.webm` | siempre |
-| Trace + captura | `evidencias/test-results/<caso>/trace.zip` | solo en fallo |
-| Capturas de pasos | `evidencias/casoN-*.png` | siempre |
-| Reporte HTML / JSON | `evidencias/html-report/` · `resultados.json` | siempre |
+| Video | `test-results/<caso>/video.webm` | siempre |
+| Trace + captura | `test-results/<caso>/trace.zip` | solo en fallo |
+| Capturas de pasos | `casoN-*.png` | siempre |
+| Reporte HTML / JSON | `html-report/` · `resultados.json` | siempre |
 
 ```bash
-npm run report
-npx playwright show-trace evidencias/test-results/**/trace.zip
+npm run report                            # última corrida
+npm run report -- 2026-12-10_15-42-07     # una corrida concreta
+npx playwright show-trace evidencias/corridas/<fecha_hora>/test-results/**/trace.zip
+npm run clean                             # borra todas las corridas guardadas
 ```
 
-- `clean` borra todo `evidencias/` en cada corrida: copia fuera lo que quieras conservar.
+- La evidencia **se acumula** hasta correr `npm run clean` (los videos pesan: limpiá cada tanto).
+  `clean` borra todas las corridas y conserva `evidencias/skus-*.json`.
 - Cada corrida imprime su semilla (`[dataset] semilla aleatoria N`); con `E2E_SEED=N` en el `.env`
   se repite el mismo carrito para reproducir un rojo.
 

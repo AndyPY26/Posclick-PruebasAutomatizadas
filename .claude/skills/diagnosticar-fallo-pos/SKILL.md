@@ -17,15 +17,16 @@ description: Diagnostica un rojo, un verde sospechoso o un flake de la suite E2E
 | `TEST` · el caso que falló, completo | `tests/pos-flujos-avanzados.spec.ts` |
 | `PAGES` · las Page Objects que el caso usa en el paso que falló | `tests/pages/*.ts` |
 | `ESPERADO` · qué debía pasar, según el criterio de aceptación | el caso / la HU |
-| *(opcional)* `TRACE` | `evidencias/test-results/<caso>/trace.zip` |
-| *(opcional)* `VIDEO` | `evidencias/test-results/<caso>/video.webm` (se graba **siempre**) |
-| *(opcional)* `CAPTURAS` | `evidencias/casoN-*.png` |
+| *(opcional)* `TRACE` | `evidencias/corridas/<fecha_hora>/test-results/<caso>/trace.zip` |
+| *(opcional)* `VIDEO` | `evidencias/corridas/<fecha_hora>/test-results/<caso>/video.webm` (se graba **siempre**) |
+| *(opcional)* `CAPTURAS` | `evidencias/corridas/<fecha_hora>/casoN-*.png` |
 
 Si `SALIDA` llega recortada, **pedila entera**. El mensaje de Playwright trae el locator exacto, el
 timeout y el "Call log" con los reintentos: recortarlo borra justo la evidencia.
 
 **Antes de leer nada: no corras el test de nuevo "a ver si pasa".** Una segunda corrida mueve datos
-reales otra vez y `clean` borra el trace que necesitás para diagnosticar.
+reales otra vez y no agrega información: el trace de la corrida que falló ya está en su carpeta.
+**No corras `npm run clean`** mientras haya un fallo sin diagnosticar.
 
 ## 2. Procedimiento
 

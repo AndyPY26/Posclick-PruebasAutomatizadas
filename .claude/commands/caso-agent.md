@@ -47,7 +47,7 @@ Nada de esto toca el POS: corre sin permiso. Copiá comandos y salidas **literal
 
 - el comando exacto: `npx playwright test -g "Caso N:" --headed`
 - **qué datos reales mueve**: stock, caja, cupo de crédito, qué cédula usa
-- que `clean` (`tools/clean.mjs`, se ejecuta antes de cada script de casos) **borra `evidencias/` de la corrida anterior**
+- que la evidencia queda en `evidencias/corridas/<fecha_hora>/` (ya no se borra la anterior; `npm run clean` es aparte y también pide permiso)
 - el resultado de la rúbrica, para que la QA decida con eso a la vista
 
 **Esperá la respuesta.** Si la rúbrica no llegó a 12/12, **no pidas la corrida**: corregí primero.

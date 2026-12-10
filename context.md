@@ -28,7 +28,7 @@ e2e/
 ├── global-setup.ts        # login, detecta el centro (CAJA_ACTUAL), abre la caja
 ├── tsconfig.json
 ├── package.json
-├── tools/clean.mjs        # limpia evidencias/ antes de cada corrida de casos
+├── tools/clean.mjs        # borra la evidencia de todas las corridas (solo con npm run clean)
 ├── docs/                  # ARQUITECTURA.md, OPERACION.md, CASOS-NUEVOS.md, acceso-ssh.md
 ├── tests/
 │   ├── pos-flujos-avanzados.spec.ts   # 7 casos (solo intención de negocio, pasos con test.step)
@@ -56,7 +56,7 @@ e2e/
 │       └── components/
 │           ├── PersonSearchComponent.ts
 │           └── CreditoPyccaForm.ts    # sub-formulario de PaymentPage (desde 2026-11-27)
-└── evidencias/            # video, trace, screenshots (generado)
+└── evidencias/corridas/   # una carpeta por corrida: video, trace, capturas, reporte (generado)
 ```
 
 **Patrón:** los tests consumen Pages (`invoice.cargarCarrito(...)`), no selectores. Los selectores viven DENTRO de la clase correspondiente. Al agregar un caso nuevo: si cae en una pantalla existente, nuevo método en la Page; si cae en una pantalla nueva, nueva clase bajo `tests/pages/`.
@@ -76,10 +76,11 @@ npm run test:caso2                  # uno (caso1…caso7); equivale a npm run ca
 # Suite completa sin cortar en el primer fallo (uno por uno):
 for c in 1 2 3 4 5 6 7; do npx playwright test --project=chromium-pos -g "Caso $c:"; done
 npm run test:headed
-npm run report                      # HTML + videos + traces (pasos con nombre por test.step)
+npm run report                      # HTML de la última corrida (npm run report -- <fecha_hora> para otra)
+npm run clean                       # borra la evidencia de todas las corridas (ya no corre sola)
 npm run explorar:skus               # proyecto "utilidades": qué SKUs del pool sirven en la caja actual → evidencias/skus-<centro>.json
 # Repetir un rojo con el mismo carrito: E2E_SEED=<semilla que imprimió la corrida> en el .env
-npx playwright show-trace evidencias/test-results/**/trace.zip
+npx playwright show-trace evidencias/corridas/<fecha_hora>/test-results/**/trace.zip
 ```
 
 ## Datos de prueba
@@ -147,7 +148,7 @@ Los selectores viven como campos privados de la Page correspondiente. Mapa rápi
 - **Crédito PYCCA (1.13.0):** cédula + Tab → elegir tarjeta → foco en "Valor a pagar" + Tab (→ `POST /api/payment/v1/installments-plan` habilita Financiamiento) → elegir plan ("DIF. CON INTERESES - (N CUOTAS) $X" o "N CUOTAS-PAGA EN ENERO $X") → Agregar. Tras Agregar pueden salir "Actualización de datos clientes club Pycca" (`#areaCasa`, `#telefonoCasa`, `#celular`, `#mail1`; se **cancela** para no tocar datos reales, el pago se registra igual) y "Captaciones de seguros" (Seguro de Desgravamen $2.99, Cerrar).
 - **Cargar factura → Oferta Especial:** es un toggle (`p-togglebutton`); "Post Venta" viene activo por defecto y un segundo click desactiva la opción elegida. Campos: "Número de autorización" (`Ej: 123456`) y "Número de documento" (`Ej: 1234567890`). Consulta `GET /api/offers/v1/special-offer?accessToken=…&customerId=…`; si no existe: aviso "Advertencia – No se encontraron datos.".
 - **Reimpresión (D-01, 1.13.0):** "No hay documentos para imprimir" es un aviso **efímero** (pocos segundos tras la autorización); `PrintHistoryPage` lo escucha mientras autoriza (`sinDocumentosVisto`).
-- **No correr dos suites a la vez en el servidor:** `npm run test:casoN` ejecuta `clean`, que borra `evidencias/test-results` y rompe los traces de la otra corrida (`ENOENT … .trace`); además comparten caja.
+- **No correr dos suites a la vez en el servidor:** comparten caja. Desde 2026-12-10 cada corrida tiene su carpeta de evidencia, así que ya no se borran los traces entre sí; pero `npm run clean` con una corrida activa sí se los rompe (`ENOENT … .trace`).
 - Tras pagar puede aparecer **modal de regalo** → elegir uno → recalcular saldo. Desde rc.5 cada regalo es un `input[type=radio]` dentro del dialog (no `tbody tr`); "Aceptar" queda disabled hasta marcar uno.
 - **Wrappers `lib-button` / `p-button` (rc.5):** `el.click()` sobre el custom element NO dispara el ngClick. Hay que clickear el `<button>` interno (helper único `clickCustom`, en `tests/support/dom.ts` desde el 2026-11-27 — antes en `tests/fixtures/dataset.ts` desde el 2026-10-29; antes estaba duplicado como `clickCustom`/`jsClick`/`clickInterno` en 4 clases). Afecta: suspender, entrega futura, recuperar suspendida, lupa cargar factura, buscar cliente, Agregar, Continuar de `/pay`.
 - **Botones duplicados:** en `/invoice` y `/pay` hay un "Continuar" disabled en el header; `button:has-text("Continuar").first()` lo toma. Usar siempre los ids.

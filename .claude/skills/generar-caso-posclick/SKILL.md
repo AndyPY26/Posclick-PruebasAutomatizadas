@@ -106,7 +106,7 @@ Todo puntaje menor a 3 **cita la línea** del archivo. Un número sin línea no 
 
 - el comando exacto: `npx playwright test -g "Caso N:" --headed`
 - **qué datos mueve**: stock, caja, cupo de crédito, cédula que va a usar
-- que `clean` (`tools/clean.mjs`, se ejecuta antes de cada script de casos) **borra `evidencias/` de la corrida anterior**
+- que la evidencia queda en `evidencias/corridas/<fecha_hora>/` (ya no se borra la anterior; `npm run clean` es aparte y también pide permiso)
 
 Esperá la respuesta. **Un "sí" vale para una corrida, no para las tres.**
 Con permiso, ejecutá **exactamente ese comando**, sin filtros extra ni otro reporter, y copiá

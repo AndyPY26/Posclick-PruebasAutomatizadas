@@ -116,7 +116,8 @@ Checklist:
    por el defecto D-07 ($2.000 por pago).
 5. **No toques** `retries`, `workers` ni `mode: 'serial'`.
 6. **Evidencias:** `await evidencia(page, 'caso8-01-descripcion')` en los puntos de
-   interés; el nombre va sin extensión y aterriza en `evidencias/`.
+   interés; el nombre va sin extensión y aterriza en la carpeta de la corrida
+   (`evidencias/corridas/<fecha_hora>/`).
 7. **Deja el POS limpio al final** (`invoice.vaciar()` o cerrar la venta).
    `mode: 'serial'` hace que tu basura rompa los casos siguientes.
 8. Verifica con `npm run typecheck` y primera corrida con

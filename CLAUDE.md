@@ -48,10 +48,11 @@ Están en `context.md` §Reglas críticas. Las cinco que **ninguna propuesta pue
 
 **Pide permiso explícito y espera la respuesta.** No es una formalidad:
 
-- `npm test` y `npm run test:casoN` ejecutan antes `clean` (`tools/clean.mjs`) → **borra `evidencias/` entera**
-  (videos, traces, html-report, capturas). Se pierde la evidencia de la corrida anterior.
+- Cada corrida guarda su evidencia en `evidencias/corridas/<fecha_hora>/` y se **acumula** (los videos
+  pesan). Solo `npm run clean` (`tools/clean.mjs`) la borra: videos, traces, reportes y capturas de
+  **todas** las corridas (conserva `evidencias/skus-*.json`). `clean` también pide permiso.
 - Cada caso mueve stock, caja y cupo de crédito **reales**. El Caso 5 consume cupo que no se repone.
-- Dos corridas simultáneas se pisan: comparten caja y `clean` rompe los traces de la otra.
+- Dos corridas simultáneas se pisan: comparten caja. Y `clean` con una corrida activa le rompe los traces.
 
 **Sin permiso sí podés correr**, porque no tocan el POS:
 
@@ -111,7 +112,8 @@ No las re-descubras ni las "simplifiques". Detalle en `context.md` §Trucos no o
 ```
 playwright.config.ts   workers:1, retries:0, video 'on', trace retain-on-failure, globalSetup
 global-setup.ts        login SSO → detecta centro (CAJA_ACTUAL) → abre caja
-tools/clean.mjs         borra evidencias/ (lo ejecutan los scripts de casos)
+tools/clean.mjs         borra la evidencia de todas las corridas (solo con `npm run clean`)
+tools/report.mjs        abre el reporte HTML de la última corrida (`npm run report`)
 docs/                   ARQUITECTURA.md, OPERACION.md, CASOS-NUEVOS.md, acceso-ssh.md
 tests/
   pos-flujos-avanzados.spec.ts   7 casos; SOLO intención de negocio, cero selectores, pasos con test.step
@@ -133,7 +135,7 @@ tests/
 - **SKU nuevo** → `tests/fixtures/skus.json` (pool general, sirve para todas las cajas).
 - **Aleatoriedad** → `aleatorio()` / `barajar()` de `dataset.ts`, nunca `Math.random()` (la semilla
   `E2E_SEED` permite repetir un rojo).
-- **No edites `evidencias/`**: es generado y `clean` lo borra.
+- **No edites `evidencias/`**: es generado (una carpeta por corrida) y `npm run clean` lo borra.
 
 ---
 
