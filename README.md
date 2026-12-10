@@ -46,7 +46,7 @@ e2e/
 ├── context.md             # fuente de verdad: selectores, trucos, estado, defectos
 ├── CLAUDE.md              # reglas no negociables para el asistente
 ├── sync.ps1               # copia el repo al servidor pos4-dev
-├── docs/                  # arquitectura, operación, plantilla de caso, acceso SSH
+├── docs/                  # arquitectura, operación, casos nuevos, acceso SSH
 ├── tools/clean.mjs        # borra evidencias/ antes de cada corrida
 ├── .claude/               # skills y el agente /caso-agent
 ├── tests/
@@ -198,10 +198,12 @@ flowchart LR
 ```
 
 Máximo 3 intentos; el permiso vale para **una** corrida. Entrada de ejemplo:
-[`docs/PLANTILLA-CASO-NUEVO.md`](./docs/PLANTILLA-CASO-NUEVO.md).
+[`docs/CASOS-NUEVOS.md`](./docs/CASOS-NUEVOS.md).
 
 ## 9. Evidencias y diagnóstico
 
+| Salida | Dónde | Cuándo |
+|---|---|---|
 | Salida | Dónde | Cuándo |
 |---|---|---|
 | Video | `evidencias/test-results/<caso>/video.webm` | siempre |
@@ -225,6 +227,6 @@ npx playwright show-trace evidencias/test-results/**/trace.zip
 | [`context.md`](./context.md) | Selectores, trucos de PrimeNG, estado de casos, defectos, datos de prueba |
 | [`docs/ARQUITECTURA.md`](./docs/ARQUITECTURA.md) | Capas, locators, TypeScript, guía de modificación |
 | [`docs/OPERACION.md`](./docs/OPERACION.md) | Centros, pool de SKUs, carrito con tope, fallas toleradas, `explorar-skus` |
-| [`docs/generar-casos.md`](./docs/generar-casos.md) | Flujo híbrido `context.md` + MCP para casos nuevos |
+| [`docs/CASOS-NUEVOS.md`](./docs/CASOS-NUEVOS.md) | Casos nuevos: agente o a mano, prompt para copiar, flujo en dos vueltas, checklist |
 | [`docs/acceso-ssh.md`](./docs/acceso-ssh.md) | Llave SSH y alias `pos4-dev` |
 | [`CLAUDE.md`](./CLAUDE.md) | Reglas no negociables |

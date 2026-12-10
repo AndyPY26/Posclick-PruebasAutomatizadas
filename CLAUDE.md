@@ -19,8 +19,8 @@ Nunca pidas que te peguen este contenido en el chat. Lee el archivo.
 | `context.md` §Trucos no obvios | PrimeNG, swipe supervisor, modales, flujo de pago |
 | `context.md` §Estado conocido | qué caso está en verde, defectos D-01…D-07 (+ candidatos D-08, D-09) |
 | `context.md` §Datos de prueba | qué variable de `.env` alimenta cada dato |
-| `docs/ARQUITECTURA.md` §3.3 | jerarquía de locators con ejemplos reales |
-| `docs/ARQUITECTURA.md` §5 | guía de modificación (agregar caso, agregar locator, agregar dato) |
+| `docs/ARQUITECTURA.md` §1.3 | jerarquía de locators con ejemplos reales |
+| `docs/ARQUITECTURA.md` §3 | guía de modificación (agregar caso, agregar locator, agregar dato) |
 | `README.md` §Ejecución local | túneles SSH, verificación de puertos |
 | `.env.example` | qué variables existen (los **valores** nunca se leen ni se escriben) |
 
@@ -68,7 +68,7 @@ Al pedir permiso, decí **qué comando exacto** vas a correr, **qué caso** y **
 ## 4. Locators — la jerarquía de ESTE proyecto
 
 El FE **no expone un solo `data-testid`**. No apliques el criterio "solo locators semánticos":
-acá los ids del FE son lo más estable que hay. Orden (detalle en `docs/ARQUITECTURA.md` §3.3):
+acá los ids del FE son lo más estable que hay. Orden (detalle en `docs/ARQUITECTURA.md` §1.3):
 
 1. **ID del FE** — `#mf_sale_button_accept`, `#mf_pay_pycca_direct_credit_form_fee_value_input`.
    Prefijos reales: `mf_sale_*`, `mf_pay_*`, `mf_person_*`, `mf_posop_*`, `admin_authorization_*`.
@@ -100,7 +100,7 @@ No las re-descubras ni las "simplifiques". Detalle en `context.md` §Trucos no o
   **no puede interrumpirse**: un screenshot intermedio cierra el overlay.
 - **Wrappers `lib-button` / `p-button`**: el ngClick vive en el `<button>` interno. Usar
   `clickCustom(locator)` de `tests/support/dom.ts` (junto con `clickJs`, `visibleEn`,
-  `neutralizarOverlays`). **No la dupliques**: ya se consolidó dos veces (`docs/ARQUITECTURA.md` §6).
+  `neutralizarOverlays`). **No la dupliques**: ya se consolidó dos veces (`docs/ARQUITECTURA.md` §4).
 - **Nada de esperas fijas nuevas.** No agregues `waitForTimeout` para "estabilizar". Las que hay
   están justificadas y documentadas en el código.
 
@@ -112,7 +112,7 @@ No las re-descubras ni las "simplifiques". Detalle en `context.md` §Trucos no o
 playwright.config.ts   workers:1, retries:0, video 'on', trace retain-on-failure, globalSetup
 global-setup.ts        login SSO → detecta centro (CAJA_ACTUAL) → abre caja
 tools/clean.mjs         borra evidencias/ (lo ejecutan los scripts de casos)
-docs/                   ARQUITECTURA.md, PLANTILLA-CASO-NUEVO.md, generar-casos.md, acceso-ssh.md
+docs/                   ARQUITECTURA.md, OPERACION.md, CASOS-NUEVOS.md, acceso-ssh.md
 tests/
   pos-flujos-avanzados.spec.ts   7 casos; SOLO intención de negocio, cero selectores, pasos con test.step
   fixtures/skus.json             pool GENERAL de SKUs (todas las cajas)

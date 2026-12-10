@@ -1,137 +1,21 @@
-# Análisis técnico — Suite E2E POSCLICK
+# Arquitectura — Suite E2E POSCLICK
 
-> Documento de arquitectura y mantenimiento de la suite de automatización
-> (Playwright + TypeScript, patrón Page Object Model + Data-Driven Testing).
+> Decisiones de diseño y guía de modificación (Playwright + TypeScript, Page Object Model).
+> Las carpetas y el flujo de una corrida están en el [`README.md`](../README.md) §2–§4.
 >
-> **Alcance del análisis:** 22 archivos, ~2.960 líneas de TypeScript.
-> **Fecha:** 2026-10-28 · **Commit base:** `9bbd8a7` (Pruebas ajustadas)
->
-> **Actualizado 2026-10-29** (rama `refactor/dashboard-y-clicks`): se resolvieron
-> las dos primeras observaciones de la sección 6 — `DashboardPage` ya no depende
-> del orden de las tarjetas y el adapter de clicks quedó unificado en
-> `dataset.ts`. Las secciones 3.3, 5.2 y 6 reflejan ese estado.
->
-> **Simplificado 2026-12-09:** §1 y §2 (capas, patrones, desglose clase por clase)
-> se reemplazaron por un resumen de carpetas y del flujo de una corrida. El detalle
-> anterior está en el historial de git.
+> **Simplificado 2026-12-10:** se quitaron el desglose clase por clase, el análisis
+> detallado de TypeScript y las observaciones ya resueltas. Están en el historial de git.
 
-## Índice
+# 1. Variables, estado y locators
 
-1. [Carpetas del proyecto](#1-carpetas-del-proyecto)
-2. [Cómo se complementan y cómo funciona una corrida](#2-cómo-se-complementan-y-cómo-funciona-una-corrida)
-3. [Variables, locators y estado](#3-variables-locators-y-estado)
-4. [Tipado y características de TypeScript](#4-tipado-y-características-de-typescript)
-5. [Guía rápida de modificación](#5-guía-rápida-de-modificación)
-6. [Observaciones de mantenimiento](#6-observaciones-de-mantenimiento)
+## 1.1 Variables de entorno
 
----
+Lista completa en `.env.example`. La regla: **todo acceso pasa por `envRequerida` /
+`envOpcional`** de `dataset.ts`, nunca `process.env.X` directo, y las lecturas son
+perezosas (una variable que falta solo rompe el caso que la usa). La única variable
+que la suite **escribe** es `CAJA_ACTUAL` (en `globalSetup`).
 
-# 1. Carpetas del proyecto
-
-## 1.1 Raíz: configuración y arranque
-
-| Archivo | Rol |
-|---|---|
-| `playwright.config.ts` | Reglas de ejecución: `workers: 1`, `retries: 0`, video siempre, trace y screenshot solo en fallo. Carga el `.env` (dotenv) y apunta al `globalSetup` |
-| `global-setup.ts` | Corre una vez antes de todo: login SSO → detecta el centro (`CAJA_ACTUAL`) → libera entregas de caja pendientes → abre caja |
-| `.env` / `.env.example` | Credenciales y datos sensibles (cédulas, trama del supervisor, cupones). El `.env` no se versiona; el `.example` documenta qué variables existen |
-| `context.md` | Fuente de verdad viva: selectores, trucos, estado de cada caso, defectos |
-| `CLAUDE.md` | Reglas no negociables para cualquier sesión de Claude |
-| `sync.ps1` | Copia el repo (incluido el `.env`) al servidor `pos4-dev` para correr allá |
-| `.mcp.json` | Configura el MCP de Playwright con el que se explora el POS en vivo |
-
-## 1.2 `tests/`: la suite
-
-| Carpeta | Rol |
-|---|---|
-| `pos-flujos-avanzados.spec.ts` | Los 7 casos. Solo intención de negocio en `test.step`, cero selectores |
-| `fixtures/` | **Datos y preparación.** `skus.json` = pool general de SKUs · `centros.ts` = datos por centro (oferta, crédito, rango de efectivo) · `dataset.ts` = credenciales perezosas y aleatoriedad sembrada (`E2E_SEED`) · `pos.fixture.ts` = deja cada test en Facturación (mock de impresión + login + caja) |
-| `pages/` | **Page Objects**: una clase por pantalla o modal (Login, Dashboard, Invoice, Payment, Delivery, SupervisorAuth…) y `components/` para piezas reutilizables (buscador de persona, formulario de Crédito PYCCA). Todos los selectores viven aquí |
-| `support/` | **Utilidades transversales.** `dom.ts` resuelve las mañas de PrimeNG (`clickCustom`, `clickJs`, `mockImpresion`…) · `stock.ts` consulta el stock de la caja con el mismo endpoint que usa el POS (solo lectura, no reserva) para elegir SKUs con stock |
-| `utils/` | `explorar-skus.spec.ts`: herramienta para cosechar SKUs (proyecto "utilidades"), no un caso |
-
-## 1.3 Soporte y salida
-
-| Carpeta | Rol |
-|---|---|
-| `docs/` | Guías: este archivo, `OPERACION.md` (centros, SKUs, fallas toleradas), `PLANTILLA-CASO-NUEVO.md`, `generar-casos.md`, `acceso-ssh.md` (túneles) |
-| `tools/clean.mjs` | Borra `evidencias/` antes de cada corrida |
-| `evidencias/` | Salida de cada corrida: videos, traces, capturas, reporte HTML. No se edita |
-| `.claude/` | Skills (mapear pantalla, generar caso, diagnosticar fallo, actualizar context) y el comando `/caso-agent` que las encadena |
-| `.playwright-mcp/` | Logs de consola de las exploraciones con el MCP |
-
----
-
-# 2. Cómo se complementan y cómo funciona una corrida
-
-## 2.1 Diagrama
-
-```
-.env ──► dataset.ts / centros.ts ──┐
-                                   ▼
-global-setup ──► pos.fixture ──► spec (intención de negocio)
- (login+caja)   (mock+Facturación)   │
-                                     ▼
-                          pages/ (selectores) ──► support/dom.ts, stock.ts
-                                     │
-                                     ▼
-                              POS real :4200
-                                     │
-                                     ▼
-                     evidencias/ ──► skills (diagnóstico) ──► context.md (firma QA)
-```
-
-La dependencia es unidireccional: **spec → fixture → pages → support → dataset**.
-`dataset.ts` no recibe ningún `Page`: solo datos.
-
-## 2.2 Paso a paso de una corrida
-
-1. **`npm test`** ejecuta primero `tools/clean.mjs` → se pierde la evidencia anterior.
-2. **Datos:** el `.env` alimenta `fixtures/`, que entrega SKUs, cédulas y datos del centro.
-   Las variables se leen al usarlas, no al importar.
-3. **Preparación global:** `global-setup.ts` (navegador propio, descartable) hace login,
-   publica `CAJA_ACTUAL` y deja la caja abierta. El único worker hereda esa variable.
-4. **Por cada test** (en `mode: 'serial'`):
-   - el `test.skip` de datos del centro (Casos 2 y 5) se evalúa **antes** del fixture;
-   - el fixture `pos` hace mock de impresión → login completo → caja → Facturación;
-   - el spec dice *qué* hacer, `pages/` sabe *dónde* y `support/` sabe *cómo* (PrimeNG).
-5. **Resultado:** reporters `list` + `html` + `json`; video siempre, trace solo en fallo.
-   Si un caso falla, los siguientes del `describe` serial se marcan como skipped.
-6. **Cierre del ciclo:** rojo → `diagnosticar-fallo-pos`; verde → `actualizar-context`
-   propone el parche y la QA lo firma en `context.md`.
-
-## 2.3 Por qué está separado así
-
-- Cambia un selector → solo `pages/`.
-- Cambia un dato → solo `.env` / `fixtures/`.
-- Cambia una maña de PrimeNG → solo `support/dom.ts`.
-- El spec queda estable mientras no cambie la regla de negocio.
-
-Las decisiones no negociables (`workers: 1`, `retries: 0`, mock de impresión antes de
-navegar) están en `playwright.config.ts` y en `CLAUDE.md` §2.
-
----
-
-# 3. Variables, locators y estado
-
-## 3.1 Variables de entorno
-
-| Variable | Lectura | Falla si falta |
-|---|---|---|
-| `E2E_CENTRO_ESPERADO` | `centroEsperado()` → `envOpcional` | No. Vacío = modo automático. |
-| `E2E_SSO_EMAIL` / `_PASSWORD` | `CREDENCIALES.sso.*` (getter) | Sí, al hacer login. |
-| `E2E_SUPERVISOR_TRAMA` / `_CLAVE` | `CREDENCIALES.supervisor.*` | Sí, al autorizar. |
-| `E2E_SUPERVISOR_NOMBRE` | opcional; default = 3.º campo de la trama | No. |
-| `E2E_CODIGO_VENDEDOR` | `CREDENCIALES.codigoVendedor` | Sí, al usarse. |
-| `E2E_CEDULA_POOL` | `cedulaPool()` | Sí, al usarse. |
-| `E2E_<centro>_OFERTA_CUPON/_CEDULA/_VIGENTE/_CREDITO` | `datosCentro()` getters (`centros.ts`) | No: ausencia → el caso se salta. |
-| `CAJA_ACTUAL` | **escrita** por `globalSetup`, leída por `cajaActual()` | Sí: "la suite debe arrancar con globalSetup". |
-| `E2E_SEED` / `E2E_TELEFONO_ENTREGA` | `aleatorio()` / `DATOS_FIJOS` (`dataset.ts`) | No: opcionales. |
-
-El patrón transversal: **todo acceso a env pasa por `envRequerida`/`envOpcional`**,
-nunca por `process.env.X` directo en lógica de negocio, y las lecturas son perezosas.
-
-## 3.2 Estado compartido
+## 1.2 Estado compartido
 
 Hay cuatro formas de estado, en orden de alcance:
 
@@ -150,7 +34,7 @@ Hay cuatro formas de estado, en orden de alcance:
    suite **no lo resetea, lo reconcilia** — `resolverBloqueos()` y los `*SiAplica`
    existen justamente para absorber estado sucio de corridas abortadas.
 
-## 3.3 Estrategia de locators
+## 1.3 Estrategia de locators
 
 Jerarquía observada, de más a menos estable:
 
@@ -183,131 +67,22 @@ Cuatro reglas no obvias ya codificadas, que conviene respetar al escribir códig
 
 ---
 
-# 4. Tipado y características de TypeScript
+# 2. TypeScript: lo que no se toca
 
-## 4.1 `useDefineForClassFields: false` — la línea más importante del `tsconfig.json`
-
-Todo el POM depende de ella. El patrón es:
-
-```ts
-export class LoginPage {
-  constructor(private readonly page: Page) {}
-  private readonly botonSSO = this.page.getByRole('button', {...});  // usa this.page
-}
-```
-
-Con `useDefineForClassFields: false`, TypeScript emite las *parameter properties*
-(`this.page = page`) **antes** de los inicializadores de campo, así que `this.page`
-ya existe. Con `true` (semántica nativa ES2022 `[[Define]]`), los campos se
-inicializan antes del cuerpo del constructor y **todas las Pages reventarían con
-`Cannot read properties of undefined`**. Si alguien "moderniza" ese flag, la suite
-entera deja de arrancar.
-
-## 4.2 Interfaces y modificadores `readonly`
-
-```ts
-export interface DatosCentro {
-  readonly oferta: OfertaCentro | null;
-  readonly credito: readonly string[];
-}
-export const SKU_POOL: readonly string[] = [ ... ];
-```
-
-El `readonly string[]` es inmutabilidad real, no decorativa: por eso
-`generarCarrito()` hace `[...skuPool()].sort(...)`. `sort()` muta in situ, y el
-tipo lo impide — la copia es obligatoria, no cosmética (`skuPool()` ya devuelve
-una copia filtrada con `.filter`, pero el tipo sigue siendo `readonly`). Esto evita el bug clásico de "el pool de SKUs quedó
-reordenado entre casos".
-
-`oferta: OfertaCentro | null` fuerza narrowing explícito en los consumidores:
-el Caso 2 usa `datosCaja().oferta!` solo **después** del `test.skip` que garantiza
-su existencia.
-
-## 4.3 Getters que satisfacen propiedades `readonly`
-
-```ts
-export function datosCentro(centro: string): DatosCentro {
-  return {
-    get oferta() { return ofertaEnv(centro); },
-    get credito() { return listaEnv(centro, 'CREDITO'); },
-  };
-}
-```
-
-Un getter satisface estructuralmente una propiedad `readonly` de la interfaz.
-Resultado: el consumidor ve una **forma de datos plana** (`datos.credito.length`),
-pero la lectura del `.env` ocurre al acceder. Es lo que permite importar
-`centros.ts` desde `globalSetup` y desde `playwright test --list` sin `.env` cargado.
-
-## 4.4 Tipos de función e intersecciones
-
-```ts
-export type ItemCarrito = { sku: string; cantidad: number };
-const cargados: (ItemCarrito & { precio: number })[] = [];   // InvoicePage:280
-```
-
-La intersección añade el precio *descubierto en runtime* sin contaminar el tipo
-público. Y al retornar se vuelve a estrechar con destructuring:
-
-```ts
-return cargados.map(({ sku, cantidad }) => ({ sku, cantidad }));   // InvoicePage:314
-```
-
-El contrato externo sigue siendo `ItemCarrito[]`; el precio es un detalle de implementación.
-
-## 4.5 Genéricos de Playwright
-
-```ts
-type Fixtures = { loginPage: LoginPage; dashboardPage: DashboardPage; pos: PosContext };
-export const test = base.extend<Fixtures>({ ... });
-```
-
-`base.extend<Fixtures>` es el único genérico explícito del repo, y hace todo el
-trabajo pesado: en el spec, `async ({ pos })` está completamente tipado y
-`pos.invoice.cargarCarrito(...)` tiene autocompletado y chequeo. Si añades un
-fixture sin declararlo en `Fixtures`, el compilador lo rechaza.
-
-`PosContext` se exporta por separado para que un helper externo pueda recibirlo
-como parámetro.
-
-## 4.6 Tipos en callbacks de `evaluate`
-
-```ts
-await locator.evaluate((el: HTMLElement) => { ... });
-```
-
-`Locator.evaluate` tipa su argumento como `SVGElement | HTMLElement`; anotarlo a
-`HTMLElement` permite usar `.click()` y `.style`. En `leerResumen()`
-(`PaymentPage:78`) el tipo de retorno se declara en la firma del método y TS lo
-infiere hacia el callback — el objeto que construye el `evaluate` del navegador
-queda validado contra `{ total; registrado; descuento; pendiente }`.
-
-## 4.7 Uniones literales, `import type` y destructuring
-
-- `asignar(doc: string, tipo: 'CC' | 'RUC' = 'CC')` — unión literal con default;
-  cierra el dominio del parámetro.
-- `import type { ItemCarrito }`, `import type { InvoicePage }` — imports borrados
-  en compilación; evitan ciclos de módulo en tiempo de ejecución (relevante porque
-  `InvoicePage` ↔ `PaymentPage`/`DeliveryPage` se referencian mutuamente).
-- `const [clienteA, clienteB, , clienteD] = tomarCedulas(4);` — hueco posicional
-  para descartar el tercer elemento.
-
-## 4.8 Dos puntos de atención en el tipado
-
-1. ~~**`Record<string, DatosCentro>` sin `noUncheckedIndexedAccess`.**~~ Resuelto
-   el 2026-11-27: `CENTROS_DATA` se reemplazó por `datosCentro(centro)`, que siempre
-   devuelve un objeto, así que ya no hay un índice que pueda dar `undefined`.
-2. **El idioma `.catch(() => false)`.** `await loc.isVisible().catch(() => false)`
-   colapsa cualquier error (incluido un selector mal escrito) en `false`. Es
-   intencional para tolerar la inestabilidad del POS, pero significa que un locator
-   roto se manifiesta como "la rama no se ejecutó" y no como un fallo. Al depurar un
-   `*SiAplica` que "no hace nada", sospechar primero del selector.
+| Punto | Por qué importa |
+|---|---|
+| **`useDefineForClassFields: false`** en `tsconfig.json` | Las Pages declaran locators como campos que usan `this.page`. Con `true`, los campos se inicializan antes que el constructor y **todas las Pages revientan** con `Cannot read properties of undefined`. No "modernizar" este flag |
+| **`readonly string[]`** en `SKU_POOL` / `skuPool()` | Impide mutar el pool (`sort()` muta in situ): por eso se copia antes de barajar. Evita que el pool quede reordenado entre casos |
+| **Getters en `datosCentro()` y `CREDENCIALES`** | Satisfacen propiedades `readonly` pero leen el `.env` al acceder. Permiten `playwright test --list` sin `.env` cargado |
+| **`base.extend<Fixtures>`** en `pos.fixture.ts` | Tipa `async ({ pos })` en el spec. Un fixture nuevo sin declararlo en `Fixtures` no compila |
+| **`import type`** entre Pages | `InvoicePage` ↔ `PaymentPage`/`DeliveryPage` se referencian mutuamente; `import type` evita ciclos en tiempo de ejecución |
+| **`.catch(() => false)`** en `isVisible()` | Tolera la inestabilidad del POS, pero un selector roto se ve como "la rama no se ejecutó", no como fallo. Si un `*SiAplica` "no hace nada", sospechar primero del selector |
 
 ---
 
-# 5. Guía rápida de modificación
+# 3. Guía rápida de modificación
 
-## 5.1 Agregar un caso de prueba nuevo
+## 3.1 Agregar un caso de prueba nuevo
 
 **Dónde:** `tests/pos-flujos-avanzados.spec.ts` (o un `.spec.ts` nuevo en `tests/`,
 que `testDir: './tests'` recoge automáticamente).
@@ -347,10 +122,10 @@ Checklist:
 8. Verifica con `npm run typecheck` y primera corrida con
    `npm run test:headed -- -g "Caso 8"`.
 
-`PLANTILLA-CASO-NUEVO.md` tiene el prompt completo para generar casos con LLM +
+[`CASOS-NUEVOS.md`](./CASOS-NUEVOS.md) tiene el prompt completo para generar casos con LLM +
 Playwright MCP, usando `context.md` como RAG.
 
-## 5.2 Modificar un Page Object / añadir locators
+## 3.2 Modificar un Page Object / añadir locators
 
 **Dónde:** `tests/pages/<Pantalla>.ts`.
 
@@ -362,8 +137,8 @@ private readonly miBoton = this.page.locator('#mf_sale_mi_boton');
 
 Reglas del repo:
 
-- **Prioridad:** `#id` → `[data-testid]` → `getByRole(name)` → CSS por atributo
-  estable. **Prohibido XPath posicional.**
+- **Prioridad:** la jerarquía de §1.3 (el FE no expone `data-testid`) → ID del FE primero.
+  **Prohibido XPath posicional.**
 - `private readonly` por defecto; `readonly` público **solo** si el spec necesita
   afirmar sobre él (como `invoice.totalValor` o `pay.valorTotalRow`).
 - **Documenta el origen y la fecha** del selector en un comentario, como hace el
@@ -399,7 +174,7 @@ Para un componente reutilizable en varias pantallas: `tests/pages/components/`, 
 locators filtrados por `:visible` (en el POS conviven instancias ocultas con los
 mismos IDs, ver `PersonSearchComponent:12`).
 
-## 5.3 Cambiar o añadir fuentes de datos
+## 3.3 Cambiar o añadir fuentes de datos
 
 **Correr en un centro POS nuevo:** no hace falta tocar código. La suite usa el pool
 general de SKUs y descarta en ejecución los que no sirven en esa caja.
@@ -433,23 +208,12 @@ poner en el `.env` la `E2E_SEED` que imprimió la corrida.
 
 ---
 
-# 6. Observaciones de mantenimiento
+# 4. Observaciones de mantenimiento
 
-De las tres observaciones del análisis original, las dos primeras ya están
-resueltas (2026-10-29, rama `refactor/dashboard-y-clicks`):
-
-- ~~**`DashboardPage` depende de posiciones (`.nth(0/3/4/8)`).**~~ **Resuelto.**
-  Las tarjetas se ubican por su título visible con `tarjetaIr(titulo)` (ver `DashboardPage.ts`).
-  Se inspeccionó el DOM real del POS el 2026-10-29 para descartar ids propios:
-  los 15 botones "IR" comparten `id="button_button.go"` y los `pn_id_NN` del
-  panel son autogenerados por PrimeNG. Smoke test en el POS: los 4 locators
-  resuelven a exactamente 1 botón y Apertura/Entrega de Caja navegan correctamente.
-- ~~**`clickCustom`/`jsClick`/`clickInterno` están duplicados.**~~ **Resuelto.**
-  Hay una única `clickCustom(locator)` exportada desde `tests/support/dom.ts` (antes `tests/fixtures/dataset.ts`),
-  usada por `InvoicePage`, `PaymentPage`, `DashboardPage` y `PersonSearchComponent`.
-  Cubre los dos matices que diferían entre las copias: `querySelector('button') ?? el`
-  y el fallback a `click({ force: true })`.
-- **Cada test rehace el login SSO completo** (fixture `pos`). Es correcto para el
-  aislamiento, pero con 6-7 casos son 6-7 logins contra Azure AD. Si en algún momento
-  el tiempo de corrida molesta, `storageState` reutilizable es la palanca — a costa
-  de perder parte de ese aislamiento.
+- **Utilidades de click consolidadas** (2026-10-29): hay una sola `clickCustom(locator)` en
+  `tests/support/dom.ts`. Antes había 4 copias con matices distintos: no volver a duplicarla.
+- **Tarjetas del dashboard por título** (2026-10-29): los 15 botones "IR" comparten
+  `id="button_button.go"`, así que se ubican con `DashboardPage.tarjetaIr(titulo)`, nunca por posición.
+- **Cada test rehace el login SSO completo** (fixture `pos`). Correcto para el aislamiento;
+  si el tiempo de corrida molesta, `storageState` reutilizable es la palanca, a costa de
+  perder parte de ese aislamiento.

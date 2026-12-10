@@ -29,7 +29,7 @@ e2e/
 ├── tsconfig.json
 ├── package.json
 ├── tools/clean.mjs        # limpia evidencias/ antes de cada corrida de casos
-├── docs/                  # ARQUITECTURA.md, PLANTILLA-CASO-NUEVO.md, generar-casos.md, acceso-ssh.md
+├── docs/                  # ARQUITECTURA.md, OPERACION.md, CASOS-NUEVOS.md, acceso-ssh.md
 ├── tests/
 │   ├── pos-flujos-avanzados.spec.ts   # 7 casos (solo intención de negocio, pasos con test.step)
 │   ├── fixtures/

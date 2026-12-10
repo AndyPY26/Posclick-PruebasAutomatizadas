@@ -5,7 +5,7 @@ description: Escribe un caso E2E nuevo para la suite POSCLICK al estilo de pos-f
 
 # Generar un caso E2E de POSCLICK
 
-> Es la **vuelta 2** del flujo de dos vueltas. Empaqueta `docs/PLANTILLA-CASO-NUEVO.md` como
+> Es la **vuelta 2** del flujo de dos vueltas. Empaqueta `docs/CASOS-NUEVOS.md` como
 > procedimiento ejecutable. Escribe código, así que trabaja bajo todas las reglas de `CLAUDE.md`.
 
 ## 1. Entrada
@@ -44,7 +44,7 @@ y un caso sin aserciones es un script de clicks, no una prueba.
    Ya existen: `clickCustom`, `porTexto`, `cerrarDialogos`, `mockImpresion`,
    `evidencia`, `generarCarrito`, `cargarCarritoConTope`, `tomarCedulas`, `montoDe`,
    `numeroDeCuotas`, `datosCaja`, `skuPool`. Duplicar una utilidad ya costó una consolidación
-   desde 4 copias (`docs/ARQUITECTURA.md` §6): no la repitas. Viven en `tests/support/dom.ts`
+   desde 4 copias (`docs/ARQUITECTURA.md` §4): no la repitas. Viven en `tests/support/dom.ts`
    (DOM) y `tests/fixtures/dataset.ts` (datos).
 3. **El spec expresa intención de negocio, cero selectores.** Si el caso necesita tocar el DOM,
    eso va en la Page Object, no en el spec. Pantalla existente → método nuevo en su Page;
