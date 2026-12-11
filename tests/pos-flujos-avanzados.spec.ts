@@ -162,6 +162,9 @@ test.describe(() => {
 test('Caso 3: cliente de facturación y persona de retiro son independientes', async ({ pos }) => {
   const { invoice, dashboard, page } = pos;
   const [clienteA, clienteB, , clienteD] = tomarCedulas(4);
+  console.log(
+    `[Caso3] cédulas: facturación A=${enmascarar(clienteA)} · retiro B=${enmascarar(clienteB)} · retiro D=${enmascarar(clienteD)}`,
+  );
 
   const carrito = await test.step('1. Armar carrito en el rango de efectivo', () =>
     carritoBajoTope(invoice), // D-07: se cobra en efectivo
@@ -275,7 +278,9 @@ test.describe(() => {
     const credito = await test.step('1. Carrito chico + cliente + Crédito PYCCA', async () => {
       // Carrito chico: evita 'Validación de saldo – Sin Stock' y quedar sobre el cupo.
       await invoice.cargarCarritoConTope(500, 1_000);
-      await invoice.persona.asignar(tomarCedulas(1)[0]);
+      const cliente = tomarCedulas(1)[0];
+      console.log(`[Caso5] cédula de facturación ${enmascarar(cliente)}`);
+      await invoice.persona.asignar(cliente);
       const pay = await invoice.continuar();
       return pay.seleccionarCreditoPycca();
     });
@@ -346,6 +351,7 @@ test('Caso 6: venta en efectivo con cliente CLUB PYCCA (total en el rango de efe
   await test.step('1. Asignar cliente', async () => {
     // Cliente primero: puede aplicar descuentos que cambian el total.
     const cedula = tomarCedulas(1)[0];
+    console.log(`[Caso6] cédula del cliente ${enmascarar(cedula)}`);
     await invoice.persona.asignar(cedula);
     await expect(porTexto(page, cedula).first(), 'el cliente debe quedar asignado').toBeVisible();
   });
@@ -389,7 +395,9 @@ test('Caso 7: venta con entrega futura y pago en efectivo', async ({ pos }) => {
 
   const carrito = await test.step('1. Armar carrito y asignar cliente', async () => {
     const items = await carritoBajoTope(invoice); // D-07: se cobra en efectivo
-    await invoice.persona.asignar(tomarCedulas(1)[0]);
+    const cedula = tomarCedulas(1)[0];
+    console.log(`[Caso7] cédula del cliente ${enmascarar(cedula)}`);
+    await invoice.persona.asignar(cedula);
     return items;
   });
 
