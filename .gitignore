@@ -23,6 +23,9 @@ pnpm-debug.log*
 .env.*
 !.env.example
 
+# Configuración local de Claude Code (permisos y rutas de cada máquina)
+.claude/settings.local.json
+
 # Editores / SO
 .vscode/
 .idea/
@@ -42,4 +45,3 @@ NUL
 *.png
 *.html
 scrape-*.json
-caso*-fail*.png
