@@ -213,6 +213,8 @@ Estado 2026-12-11 · FE 1.14.0 / BE 1.14.0 · caja **004-126** (corrida `2026-12
 |---|---|---|
 | 1 Suspensión única | ❌ **POS** *(propuesto, firma QA)* | Paso 7: volvieron 6 de 12 SKUs. **D-09 reproducido** (ver Defectos). La aserción es correcta; no se ablanda |
 | 3 Independencia clientes | ❌ **ENTORNO** *(clasificado QA 2026-12-11)* | Corrida `2026-12-11_10-45-58` (`npm run test:caso3`). Pasos 1–4 OK (carrito $1,033.61, 14 SKUs; entrega futura de M03712 desde ROTONDA). Paso 5: `POST sales/v1/transaction → 500` *"Column 'co_secuencia' cannot be null"* ×4 con el POS en línea (ver FE 1.14.0). Estaba ✅ el 2026-12-01 en esta caja: cambió el backend, no la suite |
+| 6 Venta efectivo + cliente | ❌ **ENTORNO** *(propuesto, firma QA)* | Corrida `2026-12-11_11-33-57`. Pasos 1–2 OK (carrito $1,069.07, 6 SKUs). Paso 3: `POST sales/v1/transaction → 500` *"Column 'co_secuencia' cannot be null"* ×3 con el POS en línea (mismo fallo que el Caso 3; ver FE 1.14.0) |
+| 4 Autorización supervisor | ✅ *(propuesto, firma QA)* | Corrida `2026-12-11_11-26-37`. Pasa con el backend afectado por `co_secuencia`: el caso no crea venta |
 | 2–7 | ⏭ | No corrieron: `mode: 'serial'` los salta tras el rojo del Caso 1. Corrida anterior del mismo día (`2026-12-11_10-21-32`) cortó en `globalSetup`: "Entrega de Caja quedó sin fecha" (causa sin determinar; ver diagnóstico) |
 
 Estado 2026-12-01 · FE 1.14.0 / BE 1.14.0 (encabezado en la captura del Caso 1) · caja **004-126** (asignada por IP; modo automático, rango por defecto $1,000–$1,500):
