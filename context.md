@@ -28,28 +28,35 @@ e2e/
 ├── global-setup.ts        # login, detecta el centro (CAJA_ACTUAL), abre la caja
 ├── tsconfig.json
 ├── package.json
+├── tools/clean.mjs        # borra la evidencia de todas las corridas (solo con npm run clean)
+├── docs/                  # ARQUITECTURA.md, OPERACION.md, CASOS-NUEVOS.md, acceso-ssh.md
 ├── tests/
-│   ├── pos-flujos-avanzados.spec.ts   # 7 casos (solo intención de negocio)
+│   ├── pos-flujos-avanzados.spec.ts   # 7 casos (solo intención de negocio, pasos con test.step)
 │   ├── fixtures/
-│   │   ├── centros.ts                 # CENTROS_DATA: SKUs por centro; oferta y crédito desde .env
-│   │   ├── dataset.ts                 # datosCaja()/skuPool() del centro actual, credenciales, utilidades
+│   │   ├── centros.ts                 # SKU_POOL (de skus.json); oferta, crédito y rango de efectivo por centro desde .env
+│   │   ├── skus.json                  # pool GENERAL de SKUs (todas las cajas)
+│   │   ├── dataset.ts                 # SOLO datos: datosCaja()/skuPool(), credenciales, DATOS_FIJOS, aleatorio() sembrado
 │   │   └── pos.fixture.ts             # test.extend con `pos`
+│   ├── support/
+│   │   └── dom.ts                     # utilidades DOM genéricas: clickCustom, clickJs, visibleEn, neutralizarOverlays, porTexto…
 │   ├── utils/
-│   │   └── explorar-skus.spec.ts      # utilidad: busca SKUs válidos del centro (no es un caso)
+│   │   └── explorar-skus.spec.ts      # proyecto "utilidades": qué SKUs del pool sirven en la caja actual (no es un caso)
 │   └── pages/                         # Page Object Model
 │       ├── LoginPage.ts
 │       ├── DashboardPage.ts
 │       ├── InvoicePage.ts
 │       ├── CargarFacturaDialog.ts
 │       ├── DeliveryPage.ts
-│       ├── PaymentPage.ts             # + CreditoPyccaForm
+│       ├── PaymentPage.ts
 │       ├── SupervisorAuthDialog.ts
 │       ├── SuspendedTxDialog.ts
 │       ├── BoxDeliveryPage.ts
+│       ├── BoxOpeningPage.ts
 │       ├── PrintHistoryPage.ts
 │       └── components/
-│           └── PersonSearchComponent.ts
-└── evidencias/            # video, trace, screenshots (generado)
+│           ├── PersonSearchComponent.ts
+│           └── CreditoPyccaForm.ts    # sub-formulario de PaymentPage (desde 2026-11-27)
+└── evidencias/corridas/   # una carpeta por corrida: video, trace, capturas, reporte (generado)
 ```
 
 **Patrón:** los tests consumen Pages (`invoice.cargarCarrito(...)`), no selectores. Los selectores viven DENTRO de la clase correspondiente. Al agregar un caso nuevo: si cae en una pantalla existente, nuevo método en la Page; si cae en una pantalla nueva, nueva clase bajo `tests/pages/`.
@@ -65,13 +72,15 @@ npx tsc --noEmit                    # sin salida = OK
 curl -s -o /dev/null -w "%{http_code}\n" http://localhost:4200/login   # → 200
 
 npm test                            # los 7 casos (modo serial: se detiene en el primer fallo)
-npm run test:caso2                  # uno (caso1…caso7)
+npm run test:caso2                  # uno (caso1…caso7); equivale a npm run caso -- "Caso 2:"
 # Suite completa sin cortar en el primer fallo (uno por uno):
-for c in 1 2 3 4 5 6 7; do npx playwright test -g "Caso $c:"; done
+for c in 1 2 3 4 5 6 7; do npx playwright test --project=chromium-pos -g "Caso $c:"; done
 npm run test:headed
-npm run report                      # HTML + videos + traces
-npm run explorar:skus               # utilidad: SKUs válidos para el centro actual → evidencias/skus-<centro>.json
-npx playwright show-trace evidencias/test-results/**/trace.zip
+npm run report                      # HTML de la última corrida (npm run report -- <fecha_hora> para otra)
+npm run clean                       # borra la evidencia de todas las corridas (ya no corre sola)
+npm run explorar:skus               # proyecto "utilidades": qué SKUs del pool sirven en la caja actual → evidencias/skus-<centro>.json
+# Repetir un rojo con el mismo carrito: E2E_SEED=<semilla que imprimió la corrida> en el .env
+npx playwright show-trace evidencias/corridas/<fecha_hora>/test-results/**/trace.zip
 ```
 
 ## Datos de prueba
@@ -80,13 +89,15 @@ Los valores reales viven en `.env` (no versionado; plantilla en `.env.example`) 
 
 | Dato | Variable de entorno | Nota |
 |---|---|---|
-| Centro | `tests/fixtures/centros.ts` + `E2E_CENTRO_ESPERADO` (vacío = automático, valor = estricto) | `globalSetup` lee el encabezado `CENTRO xxx-xxx`, lo publica en `process.env.CAJA_ACTUAL` y `dataset.ts` (`datosCaja()`, `skuPool()`) entrega los datos de ese centro. 2026-10-19: una corrida local cayó en `004-112` y el Caso 1 falló con el pool de 004-150 (Y05035 inexistente; M03781 y Y10974 se perdieron al recuperar la suspendida). 2026-10-26: el pool de 004-112 sumaba $749 (< $1,000 de los casos en efectivo); `npm run explorar:skus` cosechó 15 SKUs más desde el pool de 004-150 → 25 SKUs |
+| Centro | `E2E_CENTRO_ESPERADO` (vacío = automático, valor = estricto) | `globalSetup` lee el encabezado `CENTRO xxx-xxx` y lo publica en `process.env.CAJA_ACTUAL`. 2026-10-19: una corrida local cayó en `004-112` y el Caso 1 falló con el pool de 004-150 (Y05035 inexistente; M03781 y Y10974 se perdieron al recuperar la suspendida). 2026-10-26: el pool de 004-112 sumaba $749 (< $1,000 de los casos en efectivo); `npm run explorar:skus` cosechó 15 SKUs más desde el pool de 004-150 → 25 SKUs. **2026-11-27:** vale cualquier centro, sin registrarlo en código; los SKUs son un pool general (`SKU_POOL`, leído de `tests/fixtures/skus.json`, 367 = 004-150 + 004-112) y los inservibles en la caja se descartan y reemplazan en ejecución (`skuPool()` / `descartarSku()` en `dataset.ts`). Visto 082-104 (Polipapel, FE 1.14.0): O22652 existe |
 | SSO | `E2E_SSO_EMAIL` / `E2E_SSO_PASSWORD` | Usuario de Azure AD de QA |
 | Supervisor (trama lector) | `E2E_SUPERVISOR_TRAMA` | Formato `%<tarjeta>;<id>;<NOMBRE>` + Enter |
 | Clave supervisor | `E2E_SUPERVISOR_CLAVE` | Entrega de caja, entrega futura, reimpresión |
 | Nombre supervisor | `E2E_SUPERVISOR_NOMBRE` | Opcional, por defecto el 3.er campo de la trama |
 | Código vendedor | `E2E_CODIGO_VENDEDOR` | — |
-| Oferta Especial | `E2E_<centro>_OFERTA_CUPON` + `_OFERTA_CEDULA`; `vigente` en `centros.ts` | No vigente → el Caso 2 se salta. B**** **vencida en 004-150** (404 desde 2026-10-16); H**** en 004-112 sin validar |
+| Rango de efectivo | `E2E_<centro>_RANGO_EFECTIVO` (`min-max`, < 2000) | Casos 3, 6, 7. Vacío → $1,000–$1,500. Decisión QA 2026-11-27 (opción c): bajarlo solo en centros con poco stock caro (082-104) |
+| Teléfono entrega / semilla | `E2E_TELEFONO_ENTREGA`, `E2E_SEED` (opcionales) | `DATOS_FIJOS.telefonoEntrega` y `aleatorio()` en `dataset.ts`; la semilla se imprime en cada corrida |
+| Oferta Especial | `E2E_<centro>_OFERTA_CUPON` + `_OFERTA_CEDULA` + `_OFERTA_VIGENTE` (`true` habilita el Caso 2; desde 2026-11-27, antes `vigente` en `centros.ts`) | No vigente → el Caso 2 se salta. B**** **vencida en 004-150** (404 desde 2026-10-16); H**** en 004-112 sin validar |
 | Clientes de prueba | `E2E_CEDULA_POOL` | Cédulas CLUB PYCCA separadas por coma (Casos 3, 5, 6, 7) |
 | Crédito PYCCA | `E2E_<centro>_CREDITO` | Cédulas con cupo en el centro; vacío → el Caso 5 se salta. El cupo es del cliente, no del centro: las 3 cédulas de 004-150 (confirmadas 2026-10-16) también tienen cupo en 004-112 (2026-10-26: $3,400 / $2,521.58 / $2,433.23) |
 
@@ -102,8 +113,8 @@ Los selectores viven como campos privados de la Page correspondiente. Mapa rápi
 | `#mf_sale_product_list_table_future_delivery` (entrega a futuro) | `InvoicePage.ts` |
 | `#mf_person_customer_search_*` (persona) | `components/PersonSearchComponent.ts` |
 | `#admin_authorization_card_scan_input` / `_pass_input` | `SupervisorAuthDialog.ts` |
-| `#mf_pay_pycca_direct_credit_form_*` (crédito PYCCA) | `PaymentPage.ts` (clase `CreditoPyccaForm`) |
-| `text=IR >> nth=0..4` (dashboard) | `DashboardPage.ts` |
+| `#mf_pay_pycca_direct_credit_form_*` (crédito PYCCA) | `components/CreditoPyccaForm.ts` (antes dentro de `PaymentPage.ts`) |
+| `p-panel.custom-panel-dashboard` filtrado por título + `button:has-text("IR")` (dashboard) | `DashboardPage.ts` |
 | `input[placeholder="Ej: 123456"]`, `Ej: 1234567890` (oferta especial) | `CargarFacturaDialog.ts` |
 | `#mf_sale_delivery_product_list_table_quantity_delivery_input_${sku}` | `DeliveryPage.ts` |
 | `#mf_product_search_product_input` (buscador SKU) | `InvoicePage.ts` |
@@ -116,7 +127,7 @@ Los selectores viven como campos privados de la Page correspondiente. Mapa rápi
 | `#mf_pay_recorded_payments_table_row_0_amount` (monto del pago registrado) | `PaymentPage.ts` (`CreditoPyccaForm`) |
 | `table:has-text("Tienda Destino")` (tiendas con inventario) + `.p-inputnumber-increment-button` | `DeliveryPage.ts` |
 | `#mf_sale_invoice_finder_invoice_document_type_select` (toggle Post Venta / Oferta Especial), `[id="button_invoice-finder.find-button"]` | `CargarFacturaDialog.ts` |
-| `#mf_sale_product_list_table_quantity_${sku} input` (cantidad en el carrito; `fill` + Tab sí recalcula el total) | `InvoicePage.ts` |
+| `#mf_sale_product_list_table_quantity_${sku} input` (cantidad en el carrito; **es `p-inputnumber`** pero `fill` + Tab sí recalcula el total: verificado 2026-11-27, FE 1.14.0, CENTRO 082-104. El id se repite en `td`, `p-inputnumber` e `input`: no usar `#id` solo) | `InvoicePage.ts` |
 | `getByRole('dialog').filter({ hasText: título })` (modales "Actualización de datos…", "Captaciones de seguros") | `PaymentPage.ts` (`cerrarModalSiAplica`) |
 | `getByRole('dialog')` + heading "No se pudo generar la transacción", `getByText('Fuera de línea')` | `InvoicePage.ts` (`continuar`) |
 | `button[aria-label="Elige fecha"]`, `span.p-datepicker-day:not(.p-disabled)`, `.p-datepicker-next-button` | `DeliveryPage.ts` (`elegirFechaEntrega`) |
@@ -129,7 +140,7 @@ Los selectores viven como campos privados de la Page correspondiente. Mapa rápi
 
 - **Swipe de supervisor:** escribir en el input *oculto* (el visible es `readonly`), con prefijo `%` y `\n` final, luego Enter. Sin el `%` → *"Formulario incompleto: cardNumber, frameData"*.
 - **Dropdowns PrimeNG:** click en trigger → `ArrowDown` → `Enter`, **sin interrupciones** (un screenshot intermedio cierra el overlay). En `/pay` (1.13.0) el layout del panel derecho **intercepta el click** de los `p-select` de Crédito PYCCA: abrir con foco en `[role=combobox]` + Enter y elegir la opción con click DOM.
-- **Contadores `p-inputnumber` (1.13.0):** `fill()` cambia el texto pero NO el model de Angular. Usar el botón `.p-inputnumber-increment-button` + Tab, o `pressSequentially`. Afecta entrega futura (Entrega y Cantidad por tienda), Recibido del registro de efectivo y Valor a pagar de crédito.
+- **Contadores `p-inputnumber` (1.13.0):** en estos campos `fill()` cambia el texto pero NO el model de Angular: entrega futura (Entrega y Cantidad por tienda), Recibido del registro de efectivo y Valor a pagar de crédito. Usar el botón `.p-inputnumber-increment-button` + Tab, o `pressSequentially`. **No es regla de todo `p-inputnumber`:** la cantidad del carrito también lo es y ahí `fill('3')` + Tab sí actualiza el model (2026-11-27, FE 1.14.0, CENTRO 082-104: $8.99 → $26.97, `ng-pristine` → false, `POST /api/offers/v1/validate`).
 - **Cambiar cliente:** primero `clear_button`; si hay uno asignado el campo de búsqueda no existe.
 - **Ofertas Especiales** no es módulo del dashboard: lupa → "Cargar factura" → pestaña "Oferta Especial".
 - **"Envío a"** (`/pos-ui/delivery`) = persona de retiro; usa el mismo componente que el cliente de facturación.
@@ -137,9 +148,9 @@ Los selectores viven como campos privados de la Page correspondiente. Mapa rápi
 - **Crédito PYCCA (1.13.0):** cédula + Tab → elegir tarjeta → foco en "Valor a pagar" + Tab (→ `POST /api/payment/v1/installments-plan` habilita Financiamiento) → elegir plan ("DIF. CON INTERESES - (N CUOTAS) $X" o "N CUOTAS-PAGA EN ENERO $X") → Agregar. Tras Agregar pueden salir "Actualización de datos clientes club Pycca" (`#areaCasa`, `#telefonoCasa`, `#celular`, `#mail1`; se **cancela** para no tocar datos reales, el pago se registra igual) y "Captaciones de seguros" (Seguro de Desgravamen $2.99, Cerrar).
 - **Cargar factura → Oferta Especial:** es un toggle (`p-togglebutton`); "Post Venta" viene activo por defecto y un segundo click desactiva la opción elegida. Campos: "Número de autorización" (`Ej: 123456`) y "Número de documento" (`Ej: 1234567890`). Consulta `GET /api/offers/v1/special-offer?accessToken=…&customerId=…`; si no existe: aviso "Advertencia – No se encontraron datos.".
 - **Reimpresión (D-01, 1.13.0):** "No hay documentos para imprimir" es un aviso **efímero** (pocos segundos tras la autorización); `PrintHistoryPage` lo escucha mientras autoriza (`sinDocumentosVisto`).
-- **No correr dos suites a la vez en el servidor:** `npm run test:casoN` ejecuta `clean`, que borra `evidencias/test-results` y rompe los traces de la otra corrida (`ENOENT … .trace`); además comparten caja.
+- **No correr dos suites a la vez en el servidor:** comparten caja. Desde 2026-12-10 cada corrida tiene su carpeta de evidencia, así que ya no se borran los traces entre sí; pero `npm run clean` con una corrida activa sí se los rompe (`ENOENT … .trace`).
 - Tras pagar puede aparecer **modal de regalo** → elegir uno → recalcular saldo. Desde rc.5 cada regalo es un `input[type=radio]` dentro del dialog (no `tbody tr`); "Aceptar" queda disabled hasta marcar uno.
-- **Wrappers `lib-button` / `p-button` (rc.5):** `el.click()` sobre el custom element NO dispara el ngClick. Hay que clickear el `<button>` interno (helper `clickCustom` en `InvoicePage` / `PersonSearchComponent`). Afecta: suspender, entrega futura, recuperar suspendida, lupa cargar factura, buscar cliente, Agregar, Continuar de `/pay`.
+- **Wrappers `lib-button` / `p-button` (rc.5):** `el.click()` sobre el custom element NO dispara el ngClick. Hay que clickear el `<button>` interno (helper único `clickCustom`, en `tests/support/dom.ts` desde el 2026-11-27 — antes en `tests/fixtures/dataset.ts` desde el 2026-10-29; antes estaba duplicado como `clickCustom`/`jsClick`/`clickInterno` en 4 clases). Afecta: suspender, entrega futura, recuperar suspendida, lupa cargar factura, buscar cliente, Agregar, Continuar de `/pay`.
 - **Botones duplicados:** en `/invoice` y `/pay` hay un "Continuar" disabled en el header; `button:has-text("Continuar").first()` lo toma. Usar siempre los ids.
 - **Buscador de persona en `/delivery`:** coexisten dos instancias con los mismos ids (facturación oculta + "Envío a"). Filtrar con `:visible`. `#mf_person_customer_search_add_button` = **agregar cliente nuevo**, no limpiar.
 - **Suspender / Entrega futura** solo se renderizan con ≥1 producto en el carrito.
@@ -163,7 +174,7 @@ Los valores del summary panel **no tienen id**. Se leen por estructura dentro de
 | **Pendiente** | `<span>Pendiente</span>` + **único `<h1>`** del panel | **Monto exacto a pagar**; Continuar exige que sea $0 |
 
 En `/pos-ui/invoice` el resumen sí tiene ids: `#mf_sale_discount_value`, `#mf_sale_subtotal_value`, `#mf_sale_taxable_base_value` (aparece **dos veces**: base IVA y base 0%), `#mf_sale_total_tax_value` (IVA 15%), `#mf_sale_total_value`. Total = base imponible + impuesto. No hay rubros de envío ni recargo en una venta en tienda.
-- **Dashboard rc.5:** 16 módulos (nuevos: Abonos y Crédito Pycca, Cambio y devolución, Reverso de Abono). Los `nth` usados (0,3,4,8) siguen valiendo por casualidad.
+- **Dashboard rc.5:** 16 módulos (nuevos: Abonos y Crédito Pycca, Cambio y devolución, Reverso de Abono). Ya no se usan `nth`: desde el 2026-10-29 `DashboardPage` ubica cada tarjeta por su título visible, así que un alta o reordenamiento de módulos ya no mueve la navegación.
 - **"Factura en curso":** si un run aborta con carrito abierto, el dashboard bloquea Apertura con ese modal. Ir a Facturación → Regresar → "Sí, eliminar".
 
 ### FE `pbd-9-sync-develop` (2026-10-19 → 27)
@@ -176,9 +187,49 @@ En `/pos-ui/invoice` el resumen sí tiene ids: `#mf_sale_discount_value`, `#mf_s
 - **Login Microsoft:** a veces el campo de contraseña se vacía mientras carga "Enter password" y Microsoft responde *"Please enter your password"*. `LoginPage.ingresarPassword()` espera 1 s, verifica el valor y reintenta (3 veces). Nunca loguear el valor.
 - **Calendario de entrega futura:** el click en "Elige fecha" a veces no despliega el panel (no llega al DOM). `DeliveryPage.elegirFechaEntrega()` reintenta y, si el mes no tiene días habilitados, avanza un mes.
 - **Carrito con tope:** `cargarCarritoConTope(min, max)` agrega SKUs de a 1 y, si el pool se agota bajo el mínimo, sube la cantidad de un artículo ya cargado (del último hacia atrás) calculando las unidades con su precio unitario, sin pasar el tope. Verificado: 10 SKUs de 004-112 ($749.69) → `Y10974 x23` → $1,002.69. Devuelve `ItemCarrito[]` con cantidades (lo usa la entrega futura).
+- **SKUs inservibles en la caja (desde 2026-11-27):** el pool de SKUs es general (`SKU_POOL`), no por centro. SKU inexistente → `cargarCarrito` lo descarta y lo reemplaza. Sin stock → al pulsar Continuar sale **"Validación de saldo"** (lista los SKUs); `continuar()` ya **no** pulsa "Solicitar ajuste" (pedía ajuste de inventario con supervisor): cancela, quita esos SKUs, los descarta y repone con `cargarCarritoConTope` en el mismo rango (hasta 3 rondas). Un carrito sin tope (proforma) falla con mensaje de dato. **Ejercitado en corrida** 2026-12-01 (Caso 6, 004-126): 6 de 23 SKUs sin stock → 1 ronda de reemplazo → pago OK. En 082-104 las 3 rondas no alcanzaron (familias L/W/M/A/D sin stock; ~13 min) → se agregó la consulta anticipada de stock del pool (`consultarStock`, mismo endpoint `validate-stock`). ~~Esa consulta aún no funcionó en corrida~~ → 2026-12-01: fallaba con `401` porque no mandaba `Authorization` (ver `validate-stock` en §FE 1.14.0). **Corregida y verificada** en el Caso 7 (004-126): 295 de 367 SKUs con stock, carrito armado sin ninguna "Validación de saldo".
 - **"Target page, context or browser has been closed"** a los ~2 s de arrancar = se cerró la ventana de Chromium (típico en `--headed`), no es un fallo de la suite.
+- **Tarjetas del dashboard (DOM real, 2026-10-29, FE 1.12.0-rc.7 / 15 módulos):** cada tarjeta es un `<p-panel class="__custom_panel ... custom-panel-dashboard no-header">` con `<h2>` de título, descripción y un `<lib-button><p-button id="button_button.go">`. **Los 15 botones "IR" comparten el mismo `id="button_button.go"`** y el `pn_id_NN` del `<div>` panel lo autogenera PrimeNG en cada render: no hay ningún id utilizable para distinguir módulos. Por eso `DashboardPage.tarjetaIr(titulo)` filtra el `p-panel` por su título exacto.
+
+### FE 1.14.0 (visto 2026-11-27, CENTRO 082-104)
+
+- **Polipapel:** encabezado `F 1.14.0 · B 1.14.0 · N 1.0.0 · POLIPAPEL CENTRO 082-104`, título de pestaña "POSCLICK - Polipapel", 15 módulos (incluye Retenciones, Arqueo de Caja, Venta de servicios post venta, Creación de Novedad, Activación de Tarjetas Pycca). Caja ya abierta al entrar; Facturación navegó directo. Ids de `/pos-ui/invoice` sin cambios (`#mf_product_search_product_input`, `#mf_sale_button_cancel`, `#mf_sale_total_value`, fila `#mf_sale_product_list_table_row_${sku}`).
+- **Recorrido MCP de los 7 casos (2026-11-27):** todos los selectores del POM existen y son únicos en 1.14.0 (dashboard, carrito, suspensión/recuperación, lupa "Cargar factura", modal de supervisor, `/pay` con EFECTIVO y CRÉDITO PYCCA, "Registro de pago en efectivo", Historial de impresión). **Venta real en efectivo de $8.48 completada** con la misma secuencia que `pagarEnEfectivo` + `cerrarDialogos` (Procesando Pago → Registro de pago en efectivo → Transacción finalizada → Cierre de Cajón Monedero). No verificado: ~~autorización con trama real (requiere `.env`), entrega futura completa~~ (ambas verificadas en corrida el 2026-12-01 en 004-126, FE 1.14.0: Casos 4, 3 y 7), crédito.
+- **Modal de supervisor:** nuevas pestañas **"Tarjeta Magnética"** (activa por defecto) / **"Código QR"** (`button.mode-btn`, sin id). La **clave** ahora también es un input oculto: `#admin_authorization_pass_input` (1×1, opacity 0) + copia visual readonly `#admin_authorization_pass_input_visual`; igual que la tarjeta (`_card_scan_input` / `_card_scan_input_visual`). `SupervisorAuthDialog` ya escribe en los ocultos: compatible. **Verificado con trama real** el 2026-12-01 (Caso 4, 004-126, pestaña "Tarjeta Magnética" por defecto).
+- **Continuar del carrito exige cliente con totales altos:** con 1 SKU de $3.99 y sin cliente queda habilitado; al pasar a ~$480 se deshabilita hasta asignar cliente. Umbral exacto **SIN FUENTE**. Los casos que pagan ya asignan cliente antes de `continuar()`; `skusSinStock()` espera hasta 10 s a que se habilite y falla con mensaje si no.
+- **Buscador de cliente roto tras vaciar (candidato D-08, ver Defectos):** después de `vaciar()` ("Sí, eliminar") el campo conserva el último documento y "Buscar" (click o Enter) **no dispara `GET /api/person/v1`**: el cliente no se asigna. Recargar `/pos-ui/invoice` lo recupera (el carrito se conserva en el servidor). `InvoicePage.recargar()` + `asignar()` que borra el campo antes de escribir; lo usa `explorar-skus` en cada lote. Reproducido 3 veces.
+- **Quitar el último producto = "Eliminar factura" y borra el cliente:** con un solo producto en el carrito, el tacho (`#mf_sale_product_list_table_trash_${sku}`) pide confirmación "Eliminar factura" y, al aceptar, el POS **quita el cliente asignado**; "Continuar" queda deshabilitado (total $112.54 en el trace). Mismo síntoma que D-08: el buscador no responde hasta recargar. `quitarProducto()` lo detecta (era el último) → `recargar()` + reasigna el último cliente (`PersonSearchComponent.ultimaAsignacion`). Visto 2026-11-27, FE 1.14.0, 082-104 (trace: cliente asignado a 72.7 s, borrado a 83.5 s). **La reasignación aún no se ejercitó en corrida.**
+- **Tacho del carrito sin confirmación:** `#mf_sale_product_list_table_trash_${sku}` (host `lib-button`; el `p-button` interno es `..._trash_${sku}_element`) quita la fila directo, sin "Sí, eliminar". `quitarProducto()` lo tolera.
+- **"Validación de saldo":** columnas Productos · Cantidad · Stock · Ajuste · Entrega, botones **Cancelar** / **Solicitar ajuste**. Cancelar deja el carrito intacto (verificado). Lista **todos** los productos del carrito, no solo los que no tienen stock; los que no alcanzan llevan el chip `.stock-chip-danger` ("Sin Stock") y fondo `bg-red-50`. **Reusa la tabla `#mf_sale_product_list_table` con filas de id SIN sufijo** (`mf_sale_product_list_table_row_`, `..._quantity_`, `..._actions_`): mientras el modal está abierto, un `[id^="mf_sale_product_list_table_row_"]` devuelve también esas filas vacías. `skusEnCarrito()` las filtra y `skusEnValidacion()` lee el chip, no el texto (trace 2026-11-27, 082-104).
+- **`POST /api/product/v1/validate-stock`** (el front lo llama en cada Continuar del carrito): body `[{ product, quantityRequested, quantityCartBilling, quantityService }]` → resp `[{ product, quantityRequested, quantityAvailable, totalBalance, isValid }]`. Con algún `isValid:false` sale "Validación de saldo". También lo llama al agregar el regalo en `/pay` (SKUs propios del POS, familia G). Cabeceras de sesión: **`Authorization`** (JWT; es la que autentica: sin ella → `401 Unauthorized`), `X-Offline-Mode`, `bearerToken` (valor corto, no es el token), `posId`, `posIp`, `userId`. En Playwright, `request.headers()` **oculta `Authorization`**: capturarla con `request.allHeaders()` (2026-12-01). `tests/support/stock.ts` registra pasivamente cada respuesta y descarta los SKUs del pool sin stock (verificado en corrida, 004-126, 2026-12-01).
+- **Stock en 082-104:** de 79 SKUs del pool probados, **todos existen** pero solo **22 tienen stock**, casi todos de la familia **Y** ($1.30–$16.99, ~$150 en total; `Y03047`, `Y05316`, `Y10974`, `Y12578`, `Y11126`, `Y07484`, `Y09126`, `Y09472`, `Y01417`, `Y02982`, `Y03228`, `Y04813`, `Y05064`, `Y09222`, `Y09285`, `Y10977`, `Y12553`, `Y12566`, `Y12567`, `Y12570`, `Y12577` + `500467` + `300946` (204 u., visto en `validate-stock` 2026-11-27)). Familias M, L, A, W, D, K, O: sin stock. Por eso **decisión QA 2026-11-27 (opción c):** `E2E_082_104_RANGO_EFECTIVO` baja el rango de los Casos 3, 6, 7 en este centro.
+- **`POST /api/sales/v1/transaction → 500 "Column 'co_secuencia' cannot be null"` (2026-12-11, CENTRO 004-126):** al pulsar Continuar para cobrar, el POS muestra "No se pudo generar la transacción" con el detalle *"Ocurrió un error inesperado… - Ingresa datos en temporal para validaciones - Column 'co_secuencia' cannot be null"* (`cause.code: DB_CONN_ERROR`). **No es la conexión intermitente:** el POS estaba en línea (`connection-status → 200` antes de cada intento, sin "Fuera de línea"). Determinístico: 4/4 intentos en 80 s. En la misma corrida, `GET /api/pos/v1/ap-update-status → 500` *"column ApUpdateStatusOrmEntity.last_login_check_date does not exist"*: sugiere despliegue o migración incompleta del backend (**SIN FUENTE**: inferencia, no confirmada). La suite lo reporta bien (`InvoicePage.continuar` reintenta y falla con mensaje claro); **no se toca la suite**, se escala al equipo de backend. Afecta a todo caso que cobre (3, 5, 6, 7); no a 1 ni 4. Causa raíz pendiente de backend.
 
 ## Estado conocido
+
+Estado 2026-12-11 · FE 1.14.0 / BE 1.14.0 · caja **004-126** · corridas del día: `10-21-32` (corte en `globalSetup`), `10-29-18` (`npm test`), `10-45-58` (Caso 3), `11-26-37` (Caso 4), `11-32-39` (Caso 5), `11-33-57` (Caso 6), `11-44-43` (Caso 7):
+
+| Caso | Estado | Notas |
+|---|---|---|
+| 1 Suspensión única | ❌ **POS** *(propuesto, firma QA)* | Corrida `2026-12-11_10-29-18`. Paso 7: volvieron 6 de 12 SKUs. **D-09 reproducido** (ver Defectos). La aserción es correcta; no se ablanda |
+| 2, 5 | ⏭ | Sin `E2E_004_126_OFERTA_*` ni `E2E_004_126_CREDITO` en el `.env` (el Caso 5 se saltó en la corrida `11-32-39`). En `10-29-18` los saltó además el modo serial tras el rojo del Caso 1 |
+| 3 Independencia clientes | ❌ **ENTORNO** *(clasificado QA 2026-12-11)* | Corrida `2026-12-11_10-45-58` (`npm run test:caso3`). Pasos 1–4 OK (carrito $1,033.61, 14 SKUs; entrega futura de M03712 desde ROTONDA). Paso 5: `POST sales/v1/transaction → 500` *"Column 'co_secuencia' cannot be null"* ×4 con el POS en línea (ver FE 1.14.0). Estaba ✅ el 2026-12-01 en esta caja: cambió el backend, no la suite |
+| 4 Autorización supervisor | ✅ *(propuesto, firma QA)* | Corrida `2026-12-11_11-26-37`. Pasa con el backend afectado por `co_secuencia`: el caso no crea venta |
+| 6 Venta efectivo + cliente | ❌ **ENTORNO** *(propuesto, firma QA)* | Corrida `2026-12-11_11-33-57`. Pasos 1–2 OK (carrito $1,069.07, 6 SKUs). Paso 3: `POST sales/v1/transaction → 500` *"Column 'co_secuencia' cannot be null"* ×3 con el POS en línea (mismo fallo que el Caso 3; ver FE 1.14.0) |
+| 7 Venta entrega futura efectivo | ❌ **ENTORNO** *(propuesto, firma QA)* | Corrida `2026-12-11_11-44-43`. Pasos 1–2 OK (carrito $1,001.74, 22 SKUs; entrega futura de M03810 desde SUR). Paso 3: `POST sales/v1/transaction → 500` *"Column 'co_secuencia' cannot be null"* ×4 con el POS en línea (ver FE 1.14.0) |
+
+La corrida `10-21-32` cortó en `globalSetup` antes de cualquier caso: "Entrega de Caja quedó sin fecha" (causa sin determinar entre ENTORNO y SUITE; la suite ahora espera `daily-deposit-status` y reporta el código HTTP). Desde `10-29-18` `globalSetup` pasa.
+
+Estado 2026-12-01 · FE 1.14.0 / BE 1.14.0 (encabezado en la captura del Caso 1) · caja **004-126** (asignada por IP; modo automático, rango por defecto $1,000–$1,500):
+
+| Caso | Estado | Notas |
+|---|---|---|
+| 1 Suspensión única | ❌ **POS** *(propuesto, firma QA)* | Paso 7: al recuperar la suspendida volvieron 8 de 10 SKUs (faltaron `Y03459`, `A01419`). Candidato **D-09**. La aserción es correcta; no se ablanda |
+| 3 Independencia clientes | ✅ | 4.5 min. Stock 292/367 → carrito $1,003.94 (18 SKUs) sin "Validación de saldo" → entrega futura de D06702 desde CALIFORNIA. **Sobrepago ejercitado por primera vez en corrida:** al pasar a `/pay` el total bajó a $1,003.34 (descuento en EFECTIVO) → pendiente $-0.60 → borra pagos y repaga → regalo +$9.99 → efectivo $1,013.33 |
+| 6 Venta efectivo + cliente | ✅  | 6.8 min. Carrito al azar $1,005.61 → "Validación de saldo" con 6/23 sin stock → 1 ronda de reemplazo → $1,000.60 + regalo $9.99 → efectivo $1,010.59. Consulta anticipada de stock no disponible |
+| 7 Venta entrega futura efectivo | ✅  | 4.5 min. Consulta anticipada de stock OK (295/367) → carrito $1,359.52 (17 SKUs) sin "Validación de saldo" → entrega futura de M03691 desde MALL DEL NORTE → regalo +$9.99 → efectivo $1,369.51. El intento anterior falló por la consulta con 401 (SUITE, corregido) |
+| 2, 5 | ⏭ | Se saltan: sin `E2E_004_126_OFERTA_*` ni `E2E_004_126_CREDITO` en el `.env` |
+| 4 Autorización supervisor | ✅  | 2.6 min. Primera corrida con trama real en FE 1.14.0: inputs ocultos `_card_scan_input` / `_pass_input` OK. Carrito de 12 SKUs sin consulta de stock (no pasa por Continuar) |
 
 Estado 2026-10-27 · FE `pbd-9-sync-develop` · caja **004-112** (PC local, cada caso por separado y suite completa sin el Caso 2):
 
@@ -204,8 +255,8 @@ Estado 2026-10-16 · FE 1.13.0 · caja 004-150 (cada caso corrido por separado e
 | 6 Venta efectivo + cliente | ✅ | Carrito $1,000–$1,500 (D-07); regalo +$2.99; sobrepago por descuento de colaborador (10% EFECTIVO) → borra y repaga (implementado, aún no ejercitado en corrida) |
 | 7 Venta entrega futura efectivo | ✅ | Mismo flujo de entrega que el Caso 3 |
 
-**Defectos:** D-01 voucher *ENTREGA MERCADERIA (F4)* no reimprime (*"No hay documentos para imprimir"*, aviso efímero en 1.13.0; el backend responde 200 a `/receipt/v1/reprint` y `/generatereceipts`) · D-02 suspensión sin feedback · D-03 créditos de prueba bloqueados/sobregirados · D-04 autorización repetitiva · D-05 código de oferta no visible en cobro · ~~D-06~~ **falso positivo** (2026-10-16): el POM llenaba los contadores con `fill()` y nunca consultaba inventario; en 004-150 sí hay stock de entrega (p.ej. M03493 en 21 tiendas, O22652 en 16) · D-07 con carrito > $2,000 en efectivo, el primer pago de $2,000 se registra pero los siguientes "Agregar" no (el botón se ve habilitado). Pendiente confirmar con FE la regla de pago dividido.
+**Defectos:** D-01 voucher *ENTREGA MERCADERIA (F4)* no reimprime (*"No hay documentos para imprimir"*, aviso efímero en 1.13.0; el backend responde 200 a `/receipt/v1/reprint` y `/generatereceipts`) · D-02 suspensión sin feedback · D-03 créditos de prueba bloqueados/sobregirados · D-04 autorización repetitiva · D-05 código de oferta no visible en cobro · ~~D-06~~ **falso positivo** (2026-10-16): el POM llenaba los contadores con `fill()` y nunca consultaba inventario; en 004-150 sí hay stock de entrega (p.ej. M03493 en 21 tiendas, O22652 en 16) · D-07 con carrito > $2,000 en efectivo, el primer pago de $2,000 se registra pero los siguientes "Agregar" no (el botón se ve habilitado). Pendiente confirmar con FE la regla de pago dividido. · **D-08 (candidato, pendiente de firma QA, 2026-11-27, FE 1.14.0, 082-104):** tras vaciar el carrito con "Sí, eliminar", el buscador de cliente deja de responder ("Buscar" no dispara `GET /api/person/v1`) hasta recargar la página. Contrastado con D-01…D-07: no coincide con ninguno. Nota 2026-11-27: también ocurre al quitar el último producto del carrito ("Eliminar factura"), no solo con "Sí, eliminar". · **D-09 (candidato, pendiente de firma QA, 2026-12-01, FE 1.14.0, 004-126):** al recuperar una transacción suspendida, el carrito vuelve **incompleto**. El backend guarda y devuelve los 10 SKUs (`POST` y `GET /api/sales/v1/suspended-transaction`), el front pide los 10 `GET /api/product/v1/<sku>` en paralelo y los 2 que responden últimos (`A01419`, `Y03459`) no quedan en la tabla: "8 Productos", total $1,966.33, aunque el 2.º `POST /api/offers/v1/validate` ya los incluía (`amount` 1995.66). Probable carrera en el front al reconstruir el carrito. Con scroll en la tabla no se nota a simple vista: mirar el contador "N Productos". Lo detecta el paso 7 del Caso 1. ~~Sin reproducir aún (¿intermitente?, ¿depende de la cantidad de SKUs?).~~ (2026-12-11: reproducido, ver abajo; no depende de la cantidad sino de qué respuestas llegan antes del validate). Contrastado con D-01…D-08: no coincide (D-02 es falta de feedback al suspender). **Reproducido 2026-12-11** (corrida `2026-12-11_10-29-18`, FE 1.14.0 / BE 1.14.0, CENTRO 004-126): al recuperar volvieron **6 de 12** SKUs ("7 Productos" = 6 + línea de regalo `W07461` a $0.00); faltaron `M03837`, `W10373`, `A01575`, `W00933`, `M03791`, `W06070`. El backend tenía los 12 (`POST` y `GET /api/sales/v1/suspended-transaction` con 12/12). Confirma la carrera: el front lanza los 12 `GET /api/product/v1/<sku>` en paralelo, arma el carrito con los 6 que respondieron antes de las 15:32:50.3 y dispara `POST /api/offers/v1/validate` (15:32:50.9) **con solo esos 6** (`amount` 15047.88); los 6 que llegan después (15:32:51.0–51.6) se descartan. A diferencia del 2026-12-01, esta vez el `validate` tampoco los incluye. Además, `PUT /api/sales/v1/suspended-transaction/<id>` marca la suspendida como recuperada (15:32:49.8) **antes** de que llegue el resto: los SKUs perdidos no se pueden volver a recuperar. 2 de 2 corridas del Caso 1 en 004-126; la cantidad perdida varía con la latencia (2/10, 6/12).
 
-**Dataset ampliado (2026-10):** el pool de SKUs de 004-150 crece de 32 → ~290 (familias O, D, M, L, A, Y; hoy en `centros.ts`). 004-112 tiene 25 (10 de la corrida del 2026-10-19 + 15 cosechados el 2026-10-26). `E2E_CEDULA_POOL` crece de 24 → 33 incluyendo lote CLUB PYCCA - CREDITO con cédulas reales de clientes con tarjeta de crédito activa.
+**Dataset ampliado (2026-10):** ~~el pool de SKUs de 004-150 crece de 32 → ~290 (familias O, D, M, L, A, Y; hoy en `centros.ts`). 004-112 tiene 25 (10 de la corrida del 2026-10-19 + 15 cosechados el 2026-10-26).~~ (2026-11-27: pools por centro reemplazados por un pool general de 367 SKUs, ver Datos de prueba). `E2E_CEDULA_POOL` crece de 24 → 33 incluyendo lote CLUB PYCCA - CREDITO con cédulas reales de clientes con tarjeta de crédito activa.
 
 **No verificable aquí:** contenido de documentos impresos (sin impresora ni preview).

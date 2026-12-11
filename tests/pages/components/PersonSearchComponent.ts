@@ -1,4 +1,5 @@
-import { Page, Locator } from '@playwright/test';
+import { Page } from '@playwright/test';
+import { clickCustom, visibleEn } from '../../support/dom';
 
 /**
  * Componente reutilizable "búsqueda / asignación de persona".
@@ -19,12 +20,16 @@ export class PersonSearchComponent {
   // `add_button` (siempre visible) es "agregar cliente nuevo", NO limpiar.
   private readonly limpiar = this.page.locator('#mf_person_customer_search_clear_button:visible').first();
 
-  /** find/clear son <lib-button>: el ngClick vive en el <button> interno. */
-  private async clickCustom(locator: Locator): Promise<void> {
-    await locator.evaluate((el: HTMLElement) => {
-      const btn = el.tagName === 'BUTTON' ? el : (el.querySelector('button') as HTMLElement | null);
-      btn?.click();
-    });
+  /**
+   * Última persona asignada con `asignar()` (null si no hubo o se olvidó). La usa
+   * `InvoicePage` para reasignar el cliente cuando el POS lo borra al quedar el
+   * carrito vacío (FE 1.14.0). Solo vive en memoria; nunca se loguea.
+   */
+  ultimaAsignacion: { doc: string; tipo: 'CC' | 'RUC' } | null = null;
+
+  /** Olvida la última asignación (el carrito se vació a propósito). */
+  olvidarAsignacion(): void {
+    this.ultimaAsignacion = null;
   }
 
   /**
@@ -32,16 +37,20 @@ export class PersonSearchComponent {
    * o el campo de búsqueda no existe.
    */
   async asignar(doc: string, tipo: 'CC' | 'RUC' = 'CC'): Promise<void> {
+    this.ultimaAsignacion = { doc, tipo };
     if (await this.limpiar.isVisible().catch(() => false)) {
-      await this.clickCustom(this.limpiar).catch(() => this.limpiar.click({ force: true }));
+      await clickCustom(this.limpiar).catch(() => this.limpiar.click({ force: true }));
       await this.page.waitForTimeout(1_500);
     }
     if (tipo === 'RUC') {
       await this.tipoDoc.click();
       await this.page.locator('text=RUC').first().click({ force: true });
     }
+    // FE 1.14.0 (2026-11-27): tras vaciar el carrito el campo conserva el último
+    // documento y re-escribir el mismo valor no dispara la búsqueda → borrar antes.
+    await this.documento.fill('');
     await this.documento.fill(doc);
-    await this.clickCustom(this.buscar).catch(() => this.documento.press('Enter'));
+    await clickCustom(this.buscar).catch(() => this.documento.press('Enter'));
     await this.page.waitForTimeout(2_500);
     await this.cerrarDescuentosClienteSiAplica();
   }
@@ -54,10 +63,7 @@ export class PersonSearchComponent {
    */
   async cerrarDescuentosClienteSiAplica(): Promise<boolean> {
     const titulo = this.page.locator('text=Descuentos disponibles para el cliente');
-    const visible = await titulo
-      .waitFor({ state: 'visible', timeout: 3_000 })
-      .then(() => true)
-      .catch(() => false);
+    const visible = await visibleEn(titulo, 3_000);
     if (!visible) return false;
     console.log('[PersonSearch] modal "Descuentos disponibles para el cliente" → Aceptar');
     await this.page.evaluate(() => {

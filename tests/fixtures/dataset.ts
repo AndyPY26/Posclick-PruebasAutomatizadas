@@ -1,12 +1,11 @@
-import { Page } from '@playwright/test';
-import { CENTROS_DATA, type DatosCentro } from './centros';
+import { SKU_POOL, datosCentro, type DatosCentro, type RangoTotal } from './centros';
 
 /* ============================================================================
- * DATASET — datos de prueba y utilidades puras.
+ * DATASET — datos de prueba y utilidades puras (sin DOM).
  *
- * Capa separada de las Pages: NO contiene selectores ni interacciones con el
- * DOM, solo valores y helpers de propósito general reutilizables en toda la
- * suite.
+ * Desde el 2026-11-27 las utilidades de DOM genéricas (`clickCustom`,
+ * `clickJs`, `visibleEn`, `neutralizarOverlays`, `porTexto`, `cerrarDialogos`,
+ * `mockImpresion`, `evidencia`) viven en `tests/support/dom.ts`.
  * ==========================================================================*/
 
 /* ----------------------------------------------------------------------------
@@ -27,16 +26,58 @@ export function cajaActual(): string {
   return caja;
 }
 
-/** Datos de prueba del centro actual (SKUs, oferta, cédulas con crédito). */
+/** Datos de prueba del centro actual (oferta, crédito y rango de efectivo, desde el .env). */
 export function datosCaja(): DatosCentro {
-  const datos = CENTROS_DATA[cajaActual()];
-  if (!datos) throw new Error(`No hay datos de prueba para el CENTRO ${cajaActual()} en centros.ts.`);
-  return datos;
+  return datosCentro(cajaActual());
 }
 
-/** SKUs que existen y tienen stock en el centro actual. */
+/** Rango del total para los casos que cobran en efectivo en el centro actual. */
+export function rangoEfectivo(): RangoTotal {
+  return datosCaja().rangoEfectivo;
+}
+
+/* ----------------------------------------------------------------------------
+ * SKUs: pool GENERAL para cualquier caja (centros.ts). Los que en esta caja no
+ * existen o no tienen stock se descartan al detectarlos (InvoicePage) y ya no
+ * se vuelven a ofrecer en la corrida. workers: 1 → un solo proceso, así que el
+ * registro vale para todos los casos de la corrida.
+ * --------------------------------------------------------------------------*/
+
+const skusDescartados = new Map<string, string>();
+const skusConStock = new Set<string>();
+let stockConsultado = false;
+
+/** Marca un SKU como inservible en esta caja durante la corrida (con el motivo). */
+export function descartarSku(sku: string, motivo: string, silencioso = false): void {
+  if (skusDescartados.has(sku)) return;
+  skusDescartados.set(sku, motivo);
+  skusConStock.delete(sku);
+  if (!silencioso) {
+    console.log(`[dataset] SKU ${sku} descartado en esta caja (${motivo}); quedan ${skuPool().length} en el pool`);
+  }
+}
+
+/** Registra que el POS reportó stock para el SKU en esta caja (validate-stock). */
+export function marcarConStock(sku: string): void {
+  if (!skusDescartados.has(sku)) skusConStock.add(sku);
+}
+
+/** true si el SKU ya se confirmó con stock en esta caja durante la corrida. */
+export function tieneStockConocido(sku: string): boolean {
+  return skusConStock.has(sku);
+}
+
+/** La consulta anticipada de stock del pool se hace una vez por corrida (workers: 1). */
+export function stockYaConsultado(): boolean {
+  return stockConsultado;
+}
+export function marcarStockConsultado(): void {
+  stockConsultado = true;
+}
+
+/** SKUs del pool general que todavía no se descartaron en esta caja. */
 export function skuPool(): readonly string[] {
-  return datosCaja().skus;
+  return SKU_POOL.filter((sku) => !skusDescartados.has(sku));
 }
 
 /* ----------------------------------------------------------------------------
@@ -72,7 +113,7 @@ export function cedulaPool(): string[] {
 
 /**
  * Centro exigido por E2E_CENTRO_ESPERADO. Vacío → modo automático: la suite
- * corre en cualquier centro que tenga datos en centros.ts.
+ * corre en cualquier centro que detecte el POS.
  */
 export function centroEsperado(): string {
   return envOpcional('E2E_CENTRO_ESPERADO', '');
@@ -106,68 +147,86 @@ export const CREDENCIALES = {
   },
 };
 
+/**
+ * Valores fijos NO sensibles que la suite escribe en formularios. Centralizados
+ * aquí (antes eran literales en el spec y en las Pages).
+ */
+export const DATOS_FIJOS = {
+  /** Teléfono de contacto de la entrega futura (E2E_TELEFONO_ENTREGA, opcional). */
+  get telefonoEntrega() {
+    return envOpcional('E2E_TELEFONO_ENTREGA', '0991234567');
+  },
+  /** Modal "Info adicional" que exigen algunos SKUs (celulares): datos sintéticos. */
+  infoAdicional: {
+    homologacion: 'HOM-2026-001',
+    marca: 'GENERICA',
+    modelo: 'MODELO-TEST',
+  },
+} as const;
+
+/* ----------------------------------------------------------------------------
+ * Aleatoriedad reproducible. Toda elección aleatoria de la suite (SKUs,
+ * cédulas, IMEI) sale de este generador. La semilla se imprime al primer uso:
+ * para repetir un rojo con el mismo carrito, correr con E2E_SEED=<semilla>.
+ * --------------------------------------------------------------------------*/
+
+let estadoAleatorio: number | null = null;
+
+/** Número en [0, 1) del generador mulberry32 sembrado con E2E_SEED (o al azar). */
+export function aleatorio(): number {
+  if (estadoAleatorio === null) {
+    const env = envOpcional('E2E_SEED', '');
+    const semilla = env ? Number(env) >>> 0 : Math.floor(Math.random() * 2 ** 32);
+    if (env && !Number.isFinite(Number(env))) {
+      throw new Error(`E2E_SEED="${env}" no es un número.`);
+    }
+    estadoAleatorio = semilla;
+    console.log(`[dataset] semilla aleatoria ${semilla} (para repetir: E2E_SEED=${semilla})`);
+  }
+  estadoAleatorio = (estadoAleatorio + 0x6d2b79f5) >>> 0;
+  let t = estadoAleatorio;
+  t = Math.imul(t ^ (t >>> 15), t | 1);
+  t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+  return ((t ^ (t >>> 14)) >>> 0) / 4_294_967_296;
+}
+
+/** Copia barajada (Fisher-Yates) con el generador sembrado. No muta la entrada. */
+export function barajar<T>(items: readonly T[]): T[] {
+  const copia = [...items];
+  for (let i = copia.length - 1; i > 0; i--) {
+    const j = Math.floor(aleatorio() * (i + 1));
+    [copia[i], copia[j]] = [copia[j] as T, copia[i] as T];
+  }
+  return copia;
+}
+
 export type ItemCarrito = { sku: string; cantidad: number };
 
 /** Entre 10 y 12 SKUs distintos, cantidad aleatoria > 1 (2..5). */
 export function generarCarrito(min = 10, max = 12): ItemCarrito[] {
-  const n = Math.floor(Math.random() * (max - min + 1)) + min;
-  return [...skuPool()]
-    .sort(() => Math.random() - 0.5)
+  const n = Math.floor(aleatorio() * (max - min + 1)) + min;
+  return barajar(skuPool())
     .slice(0, n)
-    .map((sku) => ({ sku, cantidad: Math.floor(Math.random() * 4) + 2 }));
+    .map((sku) => ({ sku, cantidad: Math.floor(aleatorio() * 4) + 2 }));
 }
 
 export function tomarCedulas(n: number): string[] {
-  return cedulaPool().sort(() => Math.random() - 0.5).slice(0, n);
+  return barajar(cedulaPool()).slice(0, n);
 }
 
 export function generarImei(): string {
-  return `3597475${Math.floor(10_000_000 + Math.random() * 89_999_999)}`;
+  return `3597475${Math.floor(10_000_000 + aleatorio() * 89_999_999)}`;
 }
 
+/** "$1,234.56" → 1234.56. Texto sin número → 0. */
 export const montoDe = (texto: string): number =>
   Number((/([\d]+[\d.,]*)/.exec(texto)?.[1] ?? '0').replace(/,/g, ''));
 
+/** "DIF. CON INTERESES - (3 CUOTAS) $X" → 3. Sin plazo → 0. */
 export const numeroDeCuotas = (texto: string): number =>
-  Number(/\((\d+)\s*CUOTAS?\)/i.exec(texto)?.[1] ?? 0);
+  Number(/\(\s*(\d+)\s*CUOTAS?\)/i.exec(texto)?.[1] ?? 0);
 
-export async function evidencia(page: Page, nombre: string): Promise<void> {
-  await page.screenshot({ path: `./evidencias/${nombre}.png`, fullPage: true });
-}
-
-/**
- * Selecciona una opción de un dropdown PrimeNG.
- *
- * El click directo sobre el texto lo intercepta `<p-selectitem>`; el teclado sí
- * funciona, pero la secuencia NO puede interrumpirse (un screenshot o un dump
- * intermedio cierran el overlay).
- */
-export async function seleccionarEnDropdown(
-  page: Page,
-  trigger: string,
-  posicion = 1,
-): Promise<void> {
-  await page.locator(trigger).first().click();
-  await page.waitForTimeout(1_500);
-  for (let i = 0; i < posicion; i++) await page.keyboard.press('ArrowDown');
-  await page.keyboard.press('Enter');
-  await page.waitForTimeout(2_000);
-}
-
-/** Cierra diálogos de hardware ausente (impresora / cajón) y confirmaciones. */
-export async function cerrarDialogos(page: Page, veces = 3): Promise<void> {
-  for (let i = 0; i < veces; i++) {
-    const aceptar = page.locator('p-dialog button:has-text("Aceptar")').first();
-    if (await aceptar.isVisible().catch(() => false)) {
-      await aceptar.click().catch(() => undefined);
-      await page.waitForTimeout(1_500);
-    }
-  }
-}
-
-/** Mock de impresión: evita el error "Impresora no encontrada". */
-export async function mockImpresion(page: Page): Promise<void> {
-  await page.addInitScript(() => {
-    window.print = () => console.log('[MOCK_PRINT] Impresión interceptada con éxito');
-  });
+/** Cédula para logs: solo los últimos 4 dígitos (son datos de clientes reales). */
+export function enmascarar(cedula: string): string {
+  return `******${cedula.slice(-4)}`;
 }
