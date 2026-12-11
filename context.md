@@ -207,7 +207,7 @@ En `/pos-ui/invoice` el resumen sí tiene ids: `#mf_sale_discount_value`, `#mf_s
 
 ## Estado conocido
 
-Estado 2026-12-11 · FE 1.14.0 / BE 1.14.0 · caja **004-126** · corridas del día: `10-21-32` (corte en `globalSetup`), `10-29-18` (`npm test`), `10-45-58` (Caso 3), `11-26-37` (Caso 4), `11-32-39` (Caso 5), `11-33-57` (Caso 6):
+Estado 2026-12-11 · FE 1.14.0 / BE 1.14.0 · caja **004-126** · corridas del día: `10-21-32` (corte en `globalSetup`), `10-29-18` (`npm test`), `10-45-58` (Caso 3), `11-26-37` (Caso 4), `11-32-39` (Caso 5), `11-33-57` (Caso 6), `11-44-43` (Caso 7):
 
 | Caso | Estado | Notas |
 |---|---|---|
@@ -216,7 +216,7 @@ Estado 2026-12-11 · FE 1.14.0 / BE 1.14.0 · caja **004-126** · corridas del d
 | 3 Independencia clientes | ❌ **ENTORNO** *(clasificado QA 2026-12-11)* | Corrida `2026-12-11_10-45-58` (`npm run test:caso3`). Pasos 1–4 OK (carrito $1,033.61, 14 SKUs; entrega futura de M03712 desde ROTONDA). Paso 5: `POST sales/v1/transaction → 500` *"Column 'co_secuencia' cannot be null"* ×4 con el POS en línea (ver FE 1.14.0). Estaba ✅ el 2026-12-01 en esta caja: cambió el backend, no la suite |
 | 4 Autorización supervisor | ✅ *(propuesto, firma QA)* | Corrida `2026-12-11_11-26-37`. Pasa con el backend afectado por `co_secuencia`: el caso no crea venta |
 | 6 Venta efectivo + cliente | ❌ **ENTORNO** *(propuesto, firma QA)* | Corrida `2026-12-11_11-33-57`. Pasos 1–2 OK (carrito $1,069.07, 6 SKUs). Paso 3: `POST sales/v1/transaction → 500` *"Column 'co_secuencia' cannot be null"* ×3 con el POS en línea (mismo fallo que el Caso 3; ver FE 1.14.0) |
-| 7 Venta entrega futura efectivo | — | Sin correr. Cobra en efectivo: se espera el mismo 500 de `co_secuencia` hasta que backend lo corrija |
+| 7 Venta entrega futura efectivo | ❌ **ENTORNO** *(propuesto, firma QA)* | Corrida `2026-12-11_11-44-43`. Pasos 1–2 OK (carrito $1,001.74, 22 SKUs; entrega futura de M03810 desde SUR). Paso 3: `POST sales/v1/transaction → 500` *"Column 'co_secuencia' cannot be null"* ×4 con el POS en línea (ver FE 1.14.0) |
 
 La corrida `10-21-32` cortó en `globalSetup` antes de cualquier caso: "Entrega de Caja quedó sin fecha" (causa sin determinar entre ENTORNO y SUITE; la suite ahora espera `daily-deposit-status` y reporta el código HTTP). Desde `10-29-18` `globalSetup` pasa.
 
