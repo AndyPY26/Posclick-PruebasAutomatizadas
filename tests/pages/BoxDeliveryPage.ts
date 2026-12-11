@@ -1,4 +1,4 @@
-import { Page } from '@playwright/test';
+import { Page, expect } from '@playwright/test';
 import { clickCustom, visibleEn } from '../support/dom';
 
 import { SupervisorAuthDialog } from './SupervisorAuthDialog';
@@ -42,6 +42,21 @@ export class BoxDeliveryPage {
   async fechaEntrega(): Promise<string | null> {
     const valor = (await this.inputFecha.inputValue().catch(() => '')).trim();
     return valor.length > 0 ? valor : null;
+  }
+
+  /**
+   * Espera (hasta 10 s) a que la Fecha tenga valor, después de que respondió
+   * `GET /pos/v1/daily-deposit-status`. Leerla al vuelo daba `null` si la
+   * respuesta todavía no había llenado el campo (diagnóstico 2026-12-11).
+   * `null` vuelve a la guarda de `DashboardPage`, que sigue cortando la corrida.
+   */
+  async esperarFechaEntrega(): Promise<string | null> {
+    try {
+      await expect(this.inputFecha).not.toHaveValue('', { timeout: 10_000 });
+    } catch {
+      return null;
+    }
+    return this.fechaEntrega();
   }
 
   /**

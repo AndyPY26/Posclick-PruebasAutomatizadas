@@ -201,11 +201,16 @@ export class DashboardPage {
   private async procesarEntregaPendiente(): Promise<void> {
     console.log('[Dashboard] apertura rechazada por entrega pendiente → Entrega de Caja');
     await this.goto();
+    // La Fecha la llena GET daily-deposit-status: esperar esa respuesta, no leer el campo al vuelo.
+    const estado = this.page
+      .waitForResponse((r) => r.url().includes('/pos/v1/daily-deposit-status'), { timeout: 30_000 })
+      .catch(() => null);
     const box = await this.irAEntregaCaja();
-    const fecha = await box.fechaEntrega();
+    const resp = await estado;
+    const fecha = resp?.ok() ? await box.esperarFechaEntrega() : null;
     if (!fecha) {
       throw new Error(
-        'Entrega de Caja quedó sin fecha (GET /pos/v1/daily-deposit-status). ' +
+        `Entrega de Caja quedó sin fecha (GET /pos/v1/daily-deposit-status → ${resp?.status() ?? 'sin respuesta en 30 s'}). ` +
           'No se procesa a ciegas: revisa el módulo manualmente.',
       );
     }
