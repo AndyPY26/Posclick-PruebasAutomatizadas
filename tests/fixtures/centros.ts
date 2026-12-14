@@ -11,20 +11,40 @@
  * Para revisar la cobertura del pool en una caja: `npm run explorar:skus`.
  * Los SKUs nuevos se agregan a `skus.json` (sirven para todas las cajas).
  *
- * Oferta y crédito sí son por centro y se leen del .env con el prefijo del
- * centro (p.ej. E2E_004_150_CREDITO), para cualquier centro que detecte el POS.
- * Sin variables → el caso que las necesita (2 o 5) se salta, no falla.
+ * Crédito: pool general E2E_CREDITO_POOL (el cupo es del cliente, no de la caja);
+ * el Caso 5 revisa el cupo de cada cédula en pantalla y usa la de mayor cupo.
+ * Rango de efectivo: general E2E_RANGO_EFECTIVO (decisión QA 2026-12-14); vacío → $1,000–$1,500.
+ * Oferta: pool general E2E_OFERTA_POOL que globalSetup verifica contra el POS;
+ * se usa la primera válida en la caja (ver ofertasCandidatas).
+ * Sin datos válidos → el caso que los necesita (2 o 5) se salta, no falla.
  * Las cédulas y cupones NO van en este archivo (son datos de clientes reales).
  * ==========================================================================*/
 
 import skusJson from './skus.json';
 
+/** Oferta especial de .env, aún sin verificar contra el POS. */
+export interface OfertaCandidata {
+  readonly cupon: string;
+  readonly cedula: string;
+  /** Posición en E2E_OFERTA_POOL, p.ej. `E2E_OFERTA_POOL #2`. */
+  readonly origen: string;
+}
+
 export interface OfertaCentro {
   readonly cupon: string;
   readonly cedula: string;
-  /** false → el Caso 2 se salta (cupón vencido o inexistente en el centro). */
+  /**
+   * true solo si globalSetup la verificó contra el POS en esta caja
+   * (GET special-offer 2xx). false/null → el Caso 2 se salta.
+   */
   readonly vigente: boolean;
 }
+
+/**
+ * Variable con la que globalSetup publica a los workers la oferta verificada
+ * (`cupon:cedula`; vacía si ninguna sirve). La lee `datosCentro().oferta`.
+ */
+export const ENV_OFERTA_VERIFICADA = 'E2E_OFERTA_VERIFICADA';
 
 export interface RangoTotal {
   readonly min: number;
@@ -33,12 +53,12 @@ export interface RangoTotal {
 
 export interface DatosCentro {
   readonly oferta: OfertaCentro | null;
-  /** Cédulas con cupo de Crédito PYCCA (Caso 5); vacío → el Caso 5 se salta. */
+  /** Cédulas de E2E_CREDITO_POOL (Caso 5, pool general); vacío → el Caso 5 se salta. */
   readonly credito: readonly string[];
   /**
    * Rango del total del carrito en los casos que cobran en efectivo (3, 6, 7).
-   * Por defecto $1,000–$1,500 (bajo el tope de $2,000 de D-07). Un centro con
-   * poco stock de artículos caros lo baja con E2E_<centro>_RANGO_EFECTIVO.
+   * Sale de E2E_RANGO_EFECTIVO (general, todas las cajas); vacío → $1,000–$1,500
+   * (bajo el tope de $2,000 de D-07).
    */
   readonly rangoEfectivo: RangoTotal;
 }
@@ -60,67 +80,85 @@ export const SKU_POOL: readonly string[] = [
   ),
 ];
 
-/** Prefijo de variables del centro: '004-150' → 'E2E_004_150_'. */
-function prefijo(centro: string): string {
-  return `E2E_${centro.replace(/-/g, '_')}_`;
-}
-
-function envCentro(centro: string, clave: string): string {
-  return process.env[prefijo(centro) + clave]?.trim() ?? '';
-}
-
-function listaEnv(centro: string, clave: string): string[] {
-  return envCentro(centro, clave)
+/**
+ * Cédulas con Crédito PYCCA (Caso 5), de E2E_CREDITO_POOL=cedula,cedula. Pool
+ * GENERAL: el cupo es del cliente, no de la caja (en 004-112 servían las mismas
+ * cédulas que en 004-150). Las antiguas E2E_<centro>_CREDITO ya no se leen.
+ */
+function creditoPool(): string[] {
+  return (process.env.E2E_CREDITO_POOL ?? '')
     .split(',')
     .map((v) => v.trim())
     .filter(Boolean);
 }
 
 /**
- * Oferta del centro. `vigente` exige E2E_<centro>_OFERTA_VIGENTE=true; sin
- * esa variable el Caso 2 se salta (B**** responde 404 en 004-150 desde
- * 2026-10-16; H**** en 004-112 sin validar).
+ * Ofertas especiales a probar, de E2E_OFERTA_POOL=cupon:cedula,cupon:cedula.
+ * Es un pool GENERAL (no por centro): globalSetup las verifica contra el POS
+ * en la caja detectada (tests/support/oferta.ts) y usa la primera válida.
  */
-function ofertaEnv(centro: string): OfertaCentro | null {
-  const cupon = envCentro(centro, 'OFERTA_CUPON');
-  const cedula = envCentro(centro, 'OFERTA_CEDULA');
-  const vigente = envCentro(centro, 'OFERTA_VIGENTE').toLowerCase() === 'true';
-  return cupon && cedula ? { cupon, cedula, vigente } : null;
+export function ofertasCandidatas(): OfertaCandidata[] {
+  const candidatas: OfertaCandidata[] = [];
+  const pool = (process.env.E2E_OFERTA_POOL ?? '')
+    .split(',')
+    .map((v) => v.trim())
+    .filter(Boolean);
+  pool.forEach((par, i) => {
+    const [c, d, ...resto] = par.split(':').map((v) => v.trim());
+    if (!c || !d || resto.length) {
+      throw new Error(
+        `E2E_OFERTA_POOL: el elemento ${i + 1} no tiene la forma "cupon:cedula" (sin espacios, separados por coma).`,
+      );
+    }
+    if (!candidatas.some((x) => x.cupon === c && x.cedula === d)) {
+      candidatas.push({ cupon: c, cedula: d, origen: `E2E_OFERTA_POOL #${i + 1}` });
+    }
+  });
+  return candidatas;
+}
+
+/** Oferta verificada por globalSetup en esta corrida (null si ninguna sirvió). */
+function ofertaVerificada(): OfertaCentro | null {
+  const valor = process.env[ENV_OFERTA_VERIFICADA]?.trim() ?? '';
+  const [cupon, cedula] = valor.split(':');
+  return cupon && cedula ? { cupon, cedula, vigente: true } : null;
 }
 
 /**
- * E2E_<centro>_RANGO_EFECTIVO=min-max (p.ej. "50-120"). Vacío → por defecto.
- * Decisión QA 2026-11-27: en 082-104 (Polipapel) solo la familia Y tiene stock
- * (22 SKUs, ~$150 en total), así que $1,000–$1,500 es inalcanzable ahí.
+ * E2E_RANGO_EFECTIVO=min-max (p.ej. "1000-1500"), general para todas las cajas
+ * (decisión QA 2026-12-14; antes E2E_<centro>_RANGO_EFECTIVO, que ya no se lee).
+ * Vacío → por defecto $1,000–$1,500. Solo enteros, sin separador de miles:
+ * "1.000-1.500" se rechaza (con decimales se leería como $1.00–$1.50).
+ * En una caja con poco stock caro (082-104: ~$150 en total, 2026-11-27) un
+ * rango alto es inalcanzable y los Casos 3, 6 y 7 fallan al armar el carrito.
  */
-function rangoEfectivoEnv(centro: string): RangoTotal {
-  const valor = envCentro(centro, 'RANGO_EFECTIVO');
+function rangoEfectivoEnv(): RangoTotal {
+  const valor = process.env.E2E_RANGO_EFECTIVO?.trim() ?? '';
   if (!valor) return RANGO_EFECTIVO_POR_DEFECTO;
-  // Separador "-" o "," (p.ej. "100-200" o "100,200"). Solo dos números simples:
-  // "1,000-1,500" no encaja y falla con el mensaje de abajo.
-  const m = /^\s*(\d+(?:\.\d+)?)\s*[-,]\s*(\d+(?:\.\d+)?)\s*$/.exec(valor);
+  // Separador "-" o "," (p.ej. "1000-1500" o "1000,1500"). Solo dos enteros.
+  const m = /^\s*(\d+)\s*[-,]\s*(\d+)\s*$/.exec(valor);
   const min = Number(m?.[1]);
   const max = Number(m?.[2]);
   if (!m || !(min > 0) || !(max > min) || max >= 2_000) {
     throw new Error(
-      `${prefijo(centro)}RANGO_EFECTIVO="${valor}" no es válido: usar "min-max" o "min,max" ` +
-        '(p.ej. 100-200) con 0 < min < max < 2000 (tope de efectivo, D-07).',
+      `E2E_RANGO_EFECTIVO="${valor}" no es válido: usar "min-max" con enteros y sin separador de miles ` +
+        '(p.ej. 1000-1500) y 0 < min < max < 2000 (tope de efectivo, D-07).',
     );
   }
   return { min, max };
 }
 
 /** Datos de prueba de cualquier centro, leídos del .env al usarlos (getters). */
-export function datosCentro(centro: string): DatosCentro {
+export function datosCentro(_centro: string): DatosCentro {
   return {
     get oferta() {
-      return ofertaEnv(centro);
+      return ofertaVerificada();
     },
     get credito() {
-      return listaEnv(centro, 'CREDITO');
+      return creditoPool();
     },
     get rangoEfectivo() {
-      return rangoEfectivoEnv(centro);
+      return rangoEfectivoEnv();
     },
   };
 }

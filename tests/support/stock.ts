@@ -1,6 +1,7 @@
 import { Page } from '@playwright/test';
 import { descartarSku, marcarConStock } from '../fixtures/dataset';
 import { SKU_POOL } from '../fixtures/centros';
+import { capturarSesion, sesionDe } from './sesion-api';
 
 /**
  * Stock de la caja a partir del endpoint que el propio POS usa al pulsar
@@ -23,8 +24,6 @@ import { SKU_POOL } from '../fixtures/centros';
  */
 
 const RUTA = /\/api\/product\/v1\/validate-stock$/;
-// Cabeceras que manda el front en validate-stock (trace 2026-12-01, FE 1.14.0).
-const CABECERAS_SESION = ['authorization', 'x-offline-mode', 'bearertoken', 'posid', 'posip', 'userid'] as const;
 
 interface ItemStock {
   product: string;
@@ -36,23 +35,12 @@ const observadas = new WeakSet<Page>();
 // Páginas con una consultaStock en curso: sus respuestas pasan también por el
 // listener pasivo (el fetch corre en la página) y ya se registran en silencio allí.
 const consultando = new WeakSet<Page>();
-const sesion = new WeakMap<Page, { base: string; headers: Record<string, string> }>();
 
 /** Idempotente: instala los listeners una sola vez por página. */
 export function observarStock(page: Page): void {
   if (observadas.has(page)) return;
   observadas.add(page);
-  page.on('request', async (req) => {
-    const m = /^(https?:\/\/[^/]+\/api)\//.exec(req.url());
-    if (!m) return;
-    // allHeaders(), no headers(): headers() oculta Authorization (el JWT con el
-    // que autentica el backend; sin él → 401). Trace 2026-12-01, 004-126.
-    const h = await req.allHeaders().catch(() => ({} as Record<string, string>));
-    if (!h.authorization || !h.bearertoken) return;
-    const headers: Record<string, string> = { 'content-type': 'application/json' };
-    for (const k of CABECERAS_SESION) if (h[k]) headers[k] = h[k];
-    sesion.set(page, { base: m[1], headers });
-  });
+  capturarSesion(page);
   page.on('response', async (res) => {
     if (!RUTA.test(res.url()) || !res.ok() || consultando.has(page)) return;
     const items = (await res.json().catch(() => null)) as ItemStock[] | null;
@@ -75,7 +63,7 @@ function registrar(items: ItemStock[], silencioso: boolean): void {
  * stock, o null si no hay sesión capturada o el endpoint no respondió.
  */
 export async function consultarStock(page: Page, skus: readonly string[], lote = 60): Promise<string[] | null> {
-  const s = sesion.get(page);
+  const s = sesionDe(page);
   if (!s) {
     console.log('[stock] sin sesión capturada todavía (ninguna llamada del POS con Authorization desde que se creó la Page)');
     return null;

@@ -17,10 +17,12 @@ La suite corre en **cualquier caja (centro)** que le asigne el POS, sin registra
 1. `globalSetup` hace login, lee el encabezado del POS (`CENTRO 082-104`) y lo muestra en consola:
    ```
    [globalSetup] POS detectado: CENTRO 082-104 · modo automático
-   [globalSetup] Usando datos de 082-104: pool general de 367 SKUs · oferta no vigente (Caso 2 se salta) · 0 cédulas con crédito (Caso 5 se salta)
+   [globalSetup] Usando datos de 082-104: pool general de 367 SKUs · efectivo $1000–$1500 · 1 ofertas a verificar · 0 cédulas con crédito (Caso 5 se salta)
+   [oferta] ****12/******1234 (E2E_OFERTA_POOL #1) → HTTP 404: no existe o vencida
+   [globalSetup] Oferta especial: ninguna oferta válida en esta caja (****12 HTTP 404) → el Caso 2 se salta
    ```
 2. Publica el centro en `process.env.CAJA_ACTUAL`. `dataset.ts` entrega a los tests el **pool general de SKUs** (`skuPool()`) y los datos del centro que salen del `.env` (`datosCaja()`: oferta, crédito y rango de efectivo).
-3. Los casos que dependen de datos del centro se **saltan** con motivo en vez de fallar: el Caso 2 si el centro no tiene oferta vigente y el Caso 5 si no tiene cédulas con crédito. El salto se evalúa **antes del login** (`test.describe` + `test.skip(() => …)`), así que un caso saltado no abre el navegador. El motivo se ve en el HTML report.
+3. Los casos que dependen de datos del centro se **saltan** con motivo en vez de fallar: el Caso 2 si ninguna oferta especial de `.env` es válida en la caja (`globalSetup` la consulta al POS)  y el Caso 5 si no tiene cédulas con crédito. El salto se evalúa **antes del login** (`test.describe` + `test.skip(() => …)`), así que un caso saltado no abre el navegador. El motivo se ve en el HTML report.
 
 ### 1.1 SKUs: un pool general para todas las cajas
 
@@ -47,11 +49,11 @@ El reemplazo por falta de stock solo aplica a carritos armados con `cargarCarrit
 | vacío | **Automático** (recomendado) | Corre en cualquier centro que detecte el POS |
 | `004-150` | **Estricto** | Exige ese centro. Si el POS muestra otro: *"El POS está en CENTRO 004-112 y la suite espera 004-150…"* |
 
-**Oferta y crédito de un centro:** variables `E2E_<centro>_*` en `.env` (con su nombre en `.env.example`): `OFERTA_CUPON`, `OFERTA_CEDULA`, `OFERTA_VIGENTE=true` para habilitar el Caso 2 y `CREDITO` para el Caso 5. Las cédulas y cupones van en el `.env`, nunca en el código (son datos de clientes reales). Las cédulas con crédito suelen servir en cualquier centro, porque el cupo es del cliente: en 004-112 se usan las mismas de 004-150.
+**Crédito del Caso 5, para todas las cajas:** `E2E_CREDITO_POOL=cedula,cedula` (el cupo es del cliente; el caso revisa cada cédula en pantalla y usa la de mayor cupo). Las antiguas `E2E_<centro>_CREDITO` ya no se leen. **Ofertas del Caso 2, para todas las cajas:** `E2E_OFERTA_POOL=autorizacion:cedula,autorizacion:cedula`. `globalSetup` las consulta al POS en la caja detectada (`GET /api/offers/v1/special-offer?accessToken=<autorización>&customerId=<cédula>`, solo lectura: no carga la proforma) y usa la primera que responda 2xx; con 404 la descarta. Las antiguas `E2E_<centro>_OFERTA_CUPON/_CEDULA/_VIGENTE` ya no se leen. Las cédulas y cupones van en el `.env`, nunca en el código (son datos de clientes reales).
 
 ### 1.2 Carrito con tope (Casos 3, 5, 6 y 7)
 
-**Rango de efectivo por centro.** Los Casos 3, 6 y 7 cobran en efectivo y acotan el carrito a $1,000–$1,500 (bajo el tope de $2,000 de D-07). En un centro con poco stock de artículos caros ese rango es inalcanzable (en 082-104 solo la familia Y tiene stock, unos $150 en total), así que se baja con `E2E_<centro>_RANGO_EFECTIVO=min-max` en el `.env` (decisión QA 2026-11-27). Sin la variable, el rango por defecto no cambia. El Caso 5 (crédito) usa su propio rango, $500–$1,000.
+**Rango de efectivo.** Los Casos 3, 6 y 7 cobran en efectivo y acotan el carrito al rango general `E2E_RANGO_EFECTIVO=min-max` (enteros, sin separador de miles; vacío → $1,000–$1,500, bajo el tope de $2,000 de D-07). Vale para todas las cajas (decisión QA 2026-12-14; antes `E2E_<centro>_RANGO_EFECTIVO`, que ya no se lee). En una caja con poco stock de artículos caros (082-104: unos $150 en total) ese rango es inalcanzable y esos casos fallan con "No se pudo armar un carrito entre $X y $Y". El Caso 5 (crédito) usa su propio rango, $500–$1,000.
 
 `InvoicePage.cargarCarritoConTope(min, max)` arma un carrito dentro de un rango sin conocer precios: agrega SKUs aleatorios del centro de a 1 unidad, lee el total real y quita el que se pasa del tope. **Si el pool se agota sin llegar al mínimo** (centro con pocos SKUs), sube la cantidad de un artículo ya cargado, empezando por el último, sin pasarse del tope; si el POS recorta la cantidad por stock, prueba con el anterior. Devuelve los items con su cantidad final:
 
@@ -100,4 +102,4 @@ npm run explorar:skus
    3. pulsa Continuar: el POS responde con *"Validación de saldo"*, que lista los SKUs **sin** stock (si no aparece, todos tienen stock), y lo cierra con *Cancelar*. **No emite venta ni solicita ajuste.**
 3. Se detiene al encontrar 15 con stock, vacía el carrito y los guarda en `evidencias/skus-<centro>.json`.
 
-La suite **no la necesita** para correr en una caja nueva (descarta y reemplaza sola los SKUs que no sirven). Úsala para medir la cobertura del pool en una caja antes de una corrida, por ejemplo para decidir el `E2E_<centro>_RANGO_EFECTIVO`.
+La suite **no la necesita** para correr en una caja nueva (descarta y reemplaza sola los SKUs que no sirven). Úsala para medir la cobertura del pool en una caja antes de una corrida, por ejemplo para saber si alcanza el `E2E_RANGO_EFECTIVO`.

@@ -26,10 +26,10 @@ Pruebas end-to-end con [Playwright](https://playwright.dev/) + TypeScript para e
 | # | Caso | Cobra | Se salta si… |
 |---|---|---|---|
 | 1 | Suspensión única y recuperación unitaria | No | — |
-| 2 | Proforma de Oferta Especial → factura | Efectivo | el centro no tiene `E2E_<centro>_OFERTA_VIGENTE=true` |
+| 2 | Proforma de Oferta Especial → factura | Efectivo | ninguna oferta de `E2E_OFERTA_POOL` es válida en la caja (lo verifica `globalSetup`) |
 | 3 | Independencia cliente de facturación / persona de retiro | Efectivo | — |
 | 4 | Autorización de supervisor con lector de tarjeta | No | — |
-| 5 | Cuotas Crédito PYCCA: pantalla vs. documento | Crédito (consume cupo) | el centro no tiene `E2E_<centro>_CREDITO` |
+| 5 | Cuotas Crédito PYCCA: pantalla vs. documento | Crédito (consume cupo) | `E2E_CREDITO_POOL` vacío |
 | 6 | Venta en efectivo con cliente CLUB PYCCA | Efectivo | — |
 | 7 | Venta con entrega futura + efectivo | Efectivo | — |
 

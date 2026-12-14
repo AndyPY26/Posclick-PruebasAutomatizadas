@@ -32,8 +32,8 @@ test.describe.configure({ mode: 'serial' });
 /**
  * WORKAROUND D-07: con totales > $2,000 el POS no registra el segundo pago en
  * efectivo. Los casos que cobran en efectivo (3, 6, 7) acotan el carrito al
- * rango de efectivo del centro (por defecto $1,000–$1,500; un centro con poco
- * stock lo baja con E2E_<centro>_RANGO_EFECTIVO, decisión QA 2026-11-27).
+ * rango de efectivo general E2E_RANGO_EFECTIVO (por defecto $1,000–$1,500;
+ * decisión QA 2026-12-14, antes por centro).
  */
 async function carritoBajoTope(invoice: InvoicePage): Promise<ItemCarrito[]> {
   const { min, max } = rangoEfectivo();
@@ -118,7 +118,8 @@ test.describe(() => {
   // Se evalúa antes de los fixtures: si se salta, no hace login.
   test.skip(
     () => !datosCaja().oferta?.vigente,
-    'Saltado: el centro del POS no tiene una oferta especial vigente (E2E_<centro>_OFERTA_* en .env).',
+    'Saltado: ninguna oferta especial de E2E_OFERTA_POOL es válida en esta caja; ' +
+      'el motivo está en la línea "[globalSetup] Oferta especial" de la salida.',
   );
 
   test('Caso 2: la proforma de oferta especial conserva cliente, ítems y beneficio al facturar', async ({
@@ -269,7 +270,7 @@ test.describe(() => {
   // Se evalúa antes de los fixtures: si se salta, no hace login.
   test.skip(
     () => datosCaja().credito.length === 0,
-    'Saltado: el centro del POS no tiene cédulas con cupo de crédito (E2E_<centro>_CREDITO en .env).',
+    'Saltado: no hay cédulas con Crédito PYCCA en .env (E2E_CREDITO_POOL vacío).',
   );
 
   test('Caso 5: la simulación de cuotas coincide con el documento emitido', async ({ pos }) => {
@@ -334,9 +335,8 @@ test.describe(() => {
  *   3. Continuar → pagar el total en efectivo en un único pago.
  * Resultado esperado: transacción finalizada con "Transacción finalizada".
  * Criterios de aceptación:
- *   - El total del carrito está dentro del rango de efectivo del centro
- *     (por defecto $1,000–$1,500; E2E_<centro>_RANGO_EFECTIVO lo baja en
- *     centros con poco stock, decisión QA 2026-11-27).
+ *   - El total del carrito está dentro del rango de efectivo
+ *     (E2E_RANGO_EFECTIVO; por defecto $1,000–$1,500).
  *   - Al finalizar se renderiza el mensaje "Transacción finalizada".
  *
  * WORKAROUND D-07: con totales > $2,000 el POS no registra el segundo pago en
