@@ -180,32 +180,32 @@ mismos IDs, ver `PersonSearchComponent:12`).
 **Correr en un centro POS nuevo:** no hace falta tocar código. La suite usa el pool
 general de SKUs y descarta en ejecución los que no sirven en esa caja.
 
-1. (Opcional) Variables en `.env.example` **y** en tu `.env`:
-   `E2E_004_999_OFERTA_CUPON`, `_OFERTA_CEDULA`, `_OFERTA_VIGENTE`, `_CREDITO`. El
-   prefijo lo genera `prefijo()` reemplazando `-` por `_`. Sin ellas, los Casos 2 y
-   5 se saltan.
+1. No hay variables por caja: oferta (Caso 2), crédito (Caso 5) y rango de efectivo
+   (Casos 3, 6, 7) salen de `E2E_OFERTA_POOL`, `E2E_CREDITO_POOL` y
+   `E2E_RANGO_EFECTIVO`, generales. Sin oferta o crédito, esos casos se saltan.
 2. (Opcional) `npm run explorar:skus` con el POS en ese centro, para medir cuántos
    SKUs del pool sirven ahí (`evidencias/skus-004-999.json`).
 
 **Añadir SKUs:** se suman a `SKU_POOL` en `centros.ts` y quedan disponibles para
 todas las cajas.
 
-**Activar una oferta:** `E2E_<centro>_OFERTA_VIGENTE=true` + cupón y cédula en el
-`.env`. Hoy no hay ninguna vigente (B**** responde 404 desde 2026-10-16) y por eso
-el Caso 2 se salta.
+**Activar una oferta:** agregar `autorizacion:cedula` a `E2E_OFERTA_POOL` en el `.env`
+(sirve para todas las cajas). `globalSetup` la verifica contra el POS en cada corrida
+(`tests/support/oferta.ts`) y publica la primera válida en `E2E_OFERTA_VERIFICADA`;
+si ninguna responde 2xx, el Caso 2 se salta con el motivo en la salida.
 
 **Añadir un dato sensible nuevo** (nunca en código):
 
 1. Entrada documentada en `.env.example`.
 2. Accessor en `dataset.ts` usando `envRequerida` (obligatorio) o `envOpcional`
    (con default), o como getter dentro de `CREDENCIALES` si es una credencial.
-3. Si es por centro, va en `datosCentro()` de `centros.ts` con el prefijo, no en `dataset.ts`.
+3. Si es un dato de prueba de las cajas (pool, rango), va en `datosCentro()` de `centros.ts`, no en `dataset.ts`.
 
 **Cambiar generación de datos:** `generarCarrito()`, `tomarCedulas()`,
 `generarImei()` en `dataset.ts`. Usan `aleatorio()`: para reproducir un fallo,
 poner en el `.env` la `E2E_SEED` que imprimió la corrida.
 
-**Cambiar rangos y topes:** el rango de los casos en efectivo sale de `datosCentro(centro).rangoEfectivo` (`centros.ts`): por defecto `RANGO_EFECTIVO_POR_DEFECTO` = $1,000–$1,500, y por centro con `E2E_<centro>_RANGO_EFECTIVO` en el `.env` (decisión QA 2026-11-27). El Caso 5 usa $500–$1,000 en el spec. El tope por pago está en `PaymentPage` (`LIMITE_EFECTIVO = 2000`).
+**Cambiar rangos y topes:** el rango de los casos en efectivo sale de `datosCentro(centro).rangoEfectivo` (`centros.ts`): por defecto `RANGO_EFECTIVO_POR_DEFECTO` = $1,000–$1,500, o el valor general `E2E_RANGO_EFECTIVO` del `.env` (decisión QA 2026-12-14; antes por centro desde 2026-11-27). El Caso 5 usa $500–$1,000 en el spec. El tope por pago está en `PaymentPage` (`LIMITE_EFECTIVO = 2000`).
 
 ---
 
