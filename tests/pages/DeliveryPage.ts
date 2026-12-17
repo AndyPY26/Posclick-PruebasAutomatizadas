@@ -16,7 +16,10 @@ export class DeliveryPage {
   readonly tituloEntregaFutura = this.page.locator('text=Entrega futura');
   private readonly abrirCalendario = this.page.locator('button[aria-label="Elige fecha"]');
   private readonly diaHabilitado = this.page.locator('span.p-datepicker-day:not(.p-disabled)');
-  private readonly telefono = this.page.locator('input[placeholder="09xxxxxxxx"]');
+  // `#referencePhone` (formcontrolname="referencePhone", pInputText type=tel, maxlength 10):
+  // id del FE verificado con MCP el 2026-12-16 en 082-101 (querySelectorAll().length === 1).
+  // Antes: `input[placeholder="09xxxxxxxx"]` (nivel 6, por atributo).
+  private readonly telefono = this.page.locator('#referencePhone');
   private readonly continuarBtn = this.page.locator('button:has-text("Continuar")');
 
   readonly persona = new PersonSearchComponent(this.page);
@@ -144,6 +147,21 @@ export class DeliveryPage {
     await this.elegirFechaEntrega();
     await this.telefono.fill(DATOS_FIJOS.telefonoEntrega);
     await this.page.waitForTimeout(1_000);
+    await this.logTelefono('tras fill');
+  }
+
+  /**
+   * Diagnóstico (2026-12-16, Caso 3 en 082-101): en corrida el teléfono quedó vacío
+   * con "Campo obligatorio" aunque el `fill` dio ok; con MCP (1 SKU) no se reprodujo.
+   * Registra solo la longitud del valor (nunca el número) y las clases `ng-*`.
+   */
+  private async logTelefono(momento: string): Promise<void> {
+    const len = await this.telefono.inputValue().then((v) => v.length).catch(() => -1);
+    const ng = ((await this.telefono.getAttribute('class').catch(() => '')) || '')
+      .split(/\s+/)
+      .filter((c) => c.startsWith('ng-'))
+      .join(' ');
+    console.log(`[DeliveryPage] teléfono ${momento}: longitud=${len} ${ng || '(sin clases ng)'}`);
   }
 
   /**
@@ -190,6 +208,7 @@ export class DeliveryPage {
 
   /** Continuar → vuelve al carrito (/pos-ui/invoice). */
   async continuar(): Promise<void> {
+    await this.logTelefono('antes de Continuar');
     await this.continuarBtn.first().click();
     await this.page.waitForURL(/pos-ui\/invoice/, { timeout: 30_000 });
   }
