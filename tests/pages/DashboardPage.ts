@@ -1,5 +1,5 @@
-import { Page, Locator } from '@playwright/test';
-import { clickCustom, neutralizarOverlays } from '../support/dom';
+import { Page, Locator, Response } from '@playwright/test';
+import { clickCustom, evidencia, neutralizarOverlays } from '../support/dom';
 
 import { InvoicePage } from './InvoicePage';
 import { BoxDeliveryPage } from './BoxDeliveryPage';
@@ -215,7 +215,17 @@ export class DashboardPage {
       );
     }
     console.log(`[Dashboard] procesando entrega de caja del ${fecha}`);
+    // Diagnóstico (2026-12-16, 082-101): la entrega del 15-dic se procesó en backend
+    // pero no se vio el modal de éxito. Se registra la respuesta de POST daily-deposit
+    // para saber qué contestó el backend si el modal no aparece.
+    const deposito = this.page
+      .waitForResponse(
+        (r) => r.url().includes('/pos/v1/daily-deposit') && r.request().method() === 'POST',
+        { timeout: 60_000 },
+      )
+      .catch(() => null);
     if (!(await box.procesarYAutorizar())) {
+      await this.diagnosticarEntregaSinExito(await deposito);
       throw new Error(
         `La entrega de caja del ${fecha} no confirmó éxito (sin modal de éxito). ` +
           'Revisa el módulo Entrega de Caja manualmente antes de volver a correr.',
@@ -223,6 +233,31 @@ export class DashboardPage {
     }
     console.log('[Dashboard] entrega de caja procesada');
     await this.goto();
+  }
+
+  /**
+   * Evidencia cuando la entrega de caja no mostró el modal de éxito: captura de
+   * pantalla, respuesta de POST daily-deposit y diálogos visibles (id + texto).
+   * Solo registra; no cambia el resultado (el llamador sigue lanzando el error).
+   */
+  private async diagnosticarEntregaSinExito(deposito: Response | null): Promise<void> {
+    await evidencia(this.page, 'setup-entrega-caja-sin-exito').catch(() => undefined);
+    if (deposito) {
+      const cuerpo = (await deposito.text().catch(() => '')).slice(0, 500);
+      console.log(`[Dashboard] POST daily-deposit → ${deposito.status()} ${cuerpo}`);
+    } else {
+      console.log('[Dashboard] POST daily-deposit → sin respuesta en 60 s');
+    }
+    const dialogos = await this.page
+      .locator('[role="dialog"], [role="alertdialog"], .p-toast-message, [id*="success_modal"]')
+      .evaluateAll((els) =>
+        els
+          .filter((el) => el.getBoundingClientRect().width > 0)
+          .map((el) => `#${el.id || '(sin id)'} "${(el as HTMLElement).innerText.replace(/\s+/g, ' ').slice(0, 200)}"`),
+      )
+      .catch(() => [] as string[]);
+    console.log(`[Dashboard] diálogos visibles: ${dialogos.length ? dialogos.join(' | ') : 'ninguno'}`);
+    console.log(`[Dashboard] url tras procesar: ${this.page.url()}`);
   }
 
   /** Centro que muestra el encabezado del POS ("CENTRO 004-150" → "004-150"). */
