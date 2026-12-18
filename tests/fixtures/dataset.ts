@@ -45,6 +45,9 @@ export function rangoEfectivo(): RangoTotal {
 
 const skusDescartados = new Map<string, string>();
 const skusConStock = new Set<string>();
+// Unidades que validate-stock informó por SKU (quantityAvailable). Sirve para no
+// pedir más de lo que hay al subir cantidades (2026-12-17, 082-101).
+const skusDisponibles = new Map<string, number>();
 let stockConsultado = false;
 
 /** Marca un SKU como inservible en esta caja durante la corrida (con el motivo). */
@@ -52,6 +55,7 @@ export function descartarSku(sku: string, motivo: string, silencioso = false): v
   if (skusDescartados.has(sku)) return;
   skusDescartados.set(sku, motivo);
   skusConStock.delete(sku);
+  skusDisponibles.delete(sku);
   if (!silencioso) {
     console.log(`[dataset] SKU ${sku} descartado en esta caja (${motivo}); quedan ${skuPool().length} en el pool`);
   }
@@ -60,6 +64,16 @@ export function descartarSku(sku: string, motivo: string, silencioso = false): v
 /** Registra que el POS reportó stock para el SKU en esta caja (validate-stock). */
 export function marcarConStock(sku: string): void {
   if (!skusDescartados.has(sku)) skusConStock.add(sku);
+}
+
+/** Guarda las unidades disponibles del SKU en esta caja (última respuesta de validate-stock). */
+export function registrarDisponible(sku: string, unidades: number): void {
+  if (!skusDescartados.has(sku)) skusDisponibles.set(sku, unidades);
+}
+
+/** Unidades disponibles conocidas del SKU en esta caja; undefined si no hay dato. */
+export function disponibleConocido(sku: string): number | undefined {
+  return skusDisponibles.get(sku);
 }
 
 /** true si el SKU ya se confirmó con stock en esta caja durante la corrida. */

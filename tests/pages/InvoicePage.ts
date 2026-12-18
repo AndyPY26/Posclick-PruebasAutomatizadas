@@ -5,6 +5,7 @@ import {
   DATOS_FIJOS,
   barajar,
   descartarSku,
+  disponibleConocido,
   generarImei,
   marcarStockConsultado,
   montoDe,
@@ -90,6 +91,13 @@ export class InvoicePage {
 
   /** Rango del último `cargarCarritoConTope`; null → el carrito no se armó con tope. */
   private rangoTotal: { min: number; max: number } | null = null;
+
+  /**
+   * Precio unitario de cada SKU agregado por `cargarCarritoConTope` (diferencia
+   * del total al agregarlo). Dura toda la vida de la Page para que la reposición
+   * tras "Validación de saldo" pueda subir cantidades de SKUs de pasadas anteriores.
+   */
+  private readonly precios = new Map<string, number>();
 
   /* ---------- info adicional (modal intermedio al agregar SKU que lo exige) ---------- */
   private readonly ia = {
@@ -387,6 +395,20 @@ export class InvoicePage {
       );
     }
     for (const sku of sinStock) {
+      // Si faltan unidades y no el producto, se baja la cantidad a lo disponible
+      // en vez de quitarlo (2026-12-17 10-16-40, 082-101: quitar Y09126 dejó el
+      // carrito en $93.19, por debajo de los $98.94 que tenía antes de subirlo).
+      const disponibles = disponibleConocido(sku) ?? 0;
+      const input = this.cantidadInputLocator(sku);
+      const pedidas = Number(await input.inputValue().catch(() => '0')) || 0;
+      if (disponibles > 0 && disponibles < pedidas) {
+        console.log(`[InvoicePage.continuar] ${sku}: pide x${pedidas}, hay ${disponibles} → bajar cantidad`);
+        const antes = await this.leerTotal();
+        await input.fill(String(disponibles));
+        await input.press('Tab');
+        await expect.poll(() => this.leerTotal(), { timeout: 10_000 }).not.toBe(antes);
+        continue;
+      }
       descartarSku(sku, 'sin stock');
       await this.quitarProducto(sku);
     }
@@ -417,8 +439,11 @@ export class InvoicePage {
    * Útil para esquivar el límite de $2,000 por pago en efectivo (D-07).
    *
    * Si el pool del centro se agota sin llegar a `minTotal` (centros con pocos
-   * SKUs), sube la cantidad de los artículos ya cargados, empezando por el
-   * último, hasta superar el mínimo sin pasarse del tope.
+   * SKUs), sube la cantidad de TODOS los artículos del carrito con precio
+   * conocido (también los de pasadas anteriores, p.ej. en la reposición tras
+   * "Validación de saldo"), del más caro al más barato, sin pedir más unidades
+   * de las que informó validate-stock y sin pasarse del tope. La suba se reparte:
+   * si un SKU llega a su máximo sin alcanzar el mínimo, se sigue con el próximo.
    *
    * @returns los items del carrito con su cantidad final.
    */
@@ -451,16 +476,25 @@ export class InvoicePage {
         continue;
       }
       cargados.push({ sku, cantidad: 1, precio: total - antes });
+      this.precios.set(sku, total - antes);
       console.log(`[cargarCarritoConTope] +${sku} → total=$${total}`);
     }
 
     if ((await this.leerTotal()) < minTotal) {
       console.log(`[cargarCarritoConTope] pool agotado bajo $${minTotal} → subir cantidades`);
-      for (const item of [...cargados].reverse()) {
-        if (await this.subirCantidadHastaMinimo(item, minTotal, maxTotal)) break;
+      const candidatos = (await this.skusEnCarrito())
+        .filter((sku) => (this.precios.get(sku) ?? 0) > 0)
+        .sort((a, b) => (this.precios.get(b) ?? 0) - (this.precios.get(a) ?? 0));
+      for (const sku of candidatos) {
+        if ((await this.leerTotal()) >= minTotal) break;
+        await this.subirCantidadHastaMinimo(sku, this.precios.get(sku) ?? 0, minTotal, maxTotal);
       }
     }
 
+    // Cantidades reales tras la suba (las usa la entrega futura).
+    for (const item of cargados) {
+      item.cantidad = Number(await this.cantidadInputLocator(item.sku).inputValue().catch(() => '1')) || 1;
+    }
     const final = await this.leerTotal();
     const resumen = cargados.map((i) => (i.cantidad > 1 ? `${i.sku}x${i.cantidad}` : i.sku));
     console.log(`[cargarCarritoConTope] total final=$${final} skus=${resumen.join(', ')}`);
@@ -493,43 +527,53 @@ export class InvoicePage {
   }
 
   /**
-   * Sube la cantidad de `item` en el carrito hasta que el total alcance
-   * `minTotal`. Calcula las unidades con el precio unitario y corrige con el
-   * total real que muestra el POS (descuentos por volumen, stock insuficiente).
-   * No toca el item si su precio no permite caer dentro de [minTotal, maxTotal].
+   * Sube la cantidad de `sku` en el carrito hacia `minTotal`. Calcula las
+   * unidades con el precio unitario y corrige con el total real que muestra el
+   * POS (descuentos por volumen). Nunca pide más unidades de las que informó
+   * validate-stock (`disponibleConocido`; sin dato, no hay límite) ni se pasa de
+   * `maxTotal`. Si no alcanza el mínimo, deja el SKU en la mayor cantidad
+   * válida (no vuelve a 1) para que el próximo SKU sume sobre eso.
    *
-   * @returns true si el total quedó dentro del rango.
+   * @returns true si el total alcanzó `minTotal`.
    */
   private async subirCantidadHastaMinimo(
-    item: ItemCarrito & { precio: number },
+    sku: string,
+    precio: number,
     minTotal: number,
     maxTotal: number,
   ): Promise<boolean> {
-    if (item.precio <= 0) return false;
-    const base = (await this.leerTotal()) - item.precio * item.cantidad;
-    const cantidad = Math.ceil((minTotal - base) / item.precio);
-    if (base + cantidad * item.precio > maxTotal) {
-      console.log(`[cargarCarritoConTope] ${item.sku} ($${item.precio}) no cabe en el rango → siguiente`);
+    if (precio <= 0) return false;
+    const input = this.cantidadInputLocator(sku);
+    const actual = Number(await input.inputValue().catch(() => '1')) || 1;
+    const tope = disponibleConocido(sku) ?? Number.POSITIVE_INFINITY;
+    const totalAntes = await this.leerTotal();
+    const faltan = Math.ceil((minTotal - totalAntes) / precio);
+    const caben = Math.floor((maxTotal - totalAntes) / precio);
+    const extra = Math.min(faltan, caben, tope - actual);
+    if (extra <= 0) {
+      const motivo = tope - actual <= 0 ? `sin más unidades (hay ${tope})` : 'no cabe en el rango';
+      console.log(`[cargarCarritoConTope] ${sku} ($${precio}) ${motivo} → siguiente`);
       return false;
     }
 
-    const input = this.cantidadInputLocator(item.sku);
-    for (let n = cantidad; n <= cantidad + 3; n++) {
+    let valida = actual; // última cantidad que dejó el total dentro del tope
+    for (let n = actual + extra; n <= Math.min(actual + extra + 3, tope); n++) {
       await input.fill(String(n));
       await input.press('Tab');
       await this.page.waitForTimeout(1_500);
       const total = await this.leerTotal();
       const real = Number(await input.inputValue().catch(() => String(n))) || n;
-      console.log(`[cargarCarritoConTope] ${item.sku} x${n} (POS: x${real}) → total=$${total}`);
-      item.cantidad = real;
-      if (real < n || total > maxTotal) {
-        // El POS recortó la cantidad (stock) o se pasó del tope: volver a 1.
-        await input.fill('1');
+      const disp = Number.isFinite(tope) ? `, hay ${tope}` : '';
+      console.log(`[cargarCarritoConTope] ${sku} x${n} (POS: x${real}${disp}) → total=$${total}`);
+      if (total > maxTotal) {
+        // Se pasó del tope: volver a la última cantidad válida.
+        await input.fill(String(valida));
         await input.press('Tab');
         await this.page.waitForTimeout(1_500);
-        item.cantidad = 1;
         return false;
       }
+      if (real < n) return total >= minTotal; // el POS recortó la cantidad: queda lo que aceptó
+      valida = n;
       if (total >= minTotal) return true;
     }
     return false;

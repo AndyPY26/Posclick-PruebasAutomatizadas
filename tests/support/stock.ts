@@ -1,5 +1,5 @@
 import { Page } from '@playwright/test';
-import { descartarSku, marcarConStock } from '../fixtures/dataset';
+import { descartarSku, marcarConStock, registrarDisponible } from '../fixtures/dataset';
 import { SKU_POOL } from '../fixtures/centros';
 import { capturarSesion, sesionDe } from './sesion-api';
 
@@ -53,8 +53,16 @@ function registrar(items: ItemStock[], silencioso: boolean): void {
     // Solo SKUs del pool: el POS también valida productos que agrega él mismo
     // (p.ej. los del regalo en el pago, familia G), que no son de la suite.
     if (!i?.product || !SKU_POOL.includes(i.product)) continue;
-    if (i.isValid && i.quantityAvailable > 0) marcarConStock(i.product);
-    else descartarSku(i.product, 'sin stock (validate-stock)', silencioso);
+    const disponibles = Number(i.quantityAvailable) || 0;
+    if (disponibles > 0) {
+      // isValid=false con unidades > 0 = se pidieron más de las que hay: el SKU
+      // sigue sirviendo con menos cantidad, no se descarta (2026-12-16, 082-101:
+      // Y09222 x142 e Y12577 x7 se descartaban enteros y el carrito retrocedía).
+      registrarDisponible(i.product, disponibles);
+      marcarConStock(i.product);
+    } else {
+      descartarSku(i.product, 'sin stock (validate-stock)', silencioso);
+    }
   }
 }
 
@@ -108,7 +116,7 @@ export async function consultarStock(page: Page, skus: readonly string[], lote =
       }
       respondio = true;
       registrar(items as ItemStock[], true);
-      for (const it of items as ItemStock[]) if (it.isValid && it.quantityAvailable > 0) conStock.push(it.product);
+      for (const it of items as ItemStock[]) if (Number(it.quantityAvailable) > 0) conStock.push(it.product);
     }
     return respondio ? conStock : null;
   } finally {
