@@ -28,10 +28,13 @@ no se puede auditar después, y este archivo ya tiene historial de cambios de FE
 | Hallazgo | Sección de `context.md` |
 |---|---|
 | Selector que vas a usar más de una vez | §Selectores clave — fila `selector \| vive en <Page>.ts` |
-| Comportamiento de UI que un modelo no adivinaría (PrimeNG, modal, secuencia) | §Trucos no obvios |
-| Comportamiento propio de una versión de FE | §FE `<rama/versión>` (subsección por versión) |
-| Caso que pasó, se saltó o falló | §Estado conocido — tabla del entorno correspondiente |
-| Defecto del producto nuevo | §Estado conocido → párrafo **Defectos**, como `D-0N` |
+| Comportamiento de UI que un modelo no adivinaría (PrimeNG, modal, secuencia) | §Trucos no obvios — en la subsección del tema (PrimeNG y DOM, Cliente, Pago en efectivo…) |
+| Comportamiento propio de una versión de FE | §Notas por versión de FE y entorno → §FE `<rama/versión>` (subsección por versión) |
+| Caso que pasó, se saltó o falló | §Estado conocido → §Corridas por fecha (tabla de ese día y caja) **y** la celda de §Resumen por caja |
+| Defecto del producto nuevo | §Estado conocido → §Defectos — fila nueva en la tabla, como `D-0N` |
+| Reproducción nueva de un defecto con detalle propio | §Defectos → su tabla "en detalle" (p. ej. *D-09 en detalle*), una fila por corrida |
+| Fallo de backend o entorno que se escala (sin número D) | §Defectos → *Fallos de backend y entorno* — fila nueva |
+| Defecto de la suite detectado y no corregido | §Defectos → *Defectos de la suite pendientes* — fila nueva |
 | Dato de prueba nuevo (cédula, cupón, SKU, centro) | §Datos de prueba — **solo la variable, nunca el valor** |
 | Regla de ejecución nueva e invariante | §Reglas críticas — y avisá: probablemente también va a `CLAUDE.md` |
 
@@ -47,7 +50,9 @@ no se puede auditar después, y este archivo ya tiene historial de cambios de FE
    parche es un **reemplazo**, y se muestran las dos versiones lado a lado.
 2. **Escribí en el formato de la sección destino**, no en uno propio. Cada sección tiene su forma:
    §Selectores clave es una tabla de dos columnas; §Trucos no obvios son viñetas que empiezan en
-   **negrita** con el tema; §Estado conocido es una tabla `Caso | Estado | Notas` con ✅ / ❌ / ⏭.
+   **negrita** con el tema; §Corridas por fecha es una tabla `Caso | Estado | Notas` con ✅ / ❌ / ⏭
+   bajo un encabezado `#### <fecha> · <máquina> · <caja>`; §Defectos es una tabla
+   `ID | Estado | Área | Síntoma | Visto | Lo detecta`. Una celda de tabla no lleva saltos de línea.
 3. **Fechá y versioná todo.** El estilo del archivo es `(verificado 2026-10-27)`, `2026-10-19:`,
    `FE 1.13.0`, `caja 004-150`. Un hallazgo sin fecha envejece sin que nadie lo note.
 4. **Decí qué NO se verificó.** Si el selector se vio en 004-112 y no en 004-150, eso va escrito.
