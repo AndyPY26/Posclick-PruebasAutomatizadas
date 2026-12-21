@@ -48,6 +48,12 @@ export class SupervisorAuthDialog {
     if (!sigueAbierto) return;
     // force: fallback por si la overlay de PrimeNG aún intercepta pointer events.
     await this.confirmar.first().click({ force: true });
-    await this.page.waitForTimeout(3_000);
+    // Antes 3 s fijos. Trace 2026-12-21_11-34-57 (004-112, 3 autorizaciones):
+    // POST authorization/v1/request-authorization responde a <0.1 s del click y
+    // lo que sigue (check-inventory, reprint, confirm-auth-token) termina antes
+    // de 0.9 s. Se espera que el modal se cierre, con el mismo tope de 3 s; cada
+    // llamador espera después su propia condición (URL de /delivery, modal de
+    // éxito, aviso de reimpresión), así que no depende de este margen.
+    await this.modal.waitFor({ state: 'hidden', timeout: 3_000 }).catch(() => undefined);
   }
 }

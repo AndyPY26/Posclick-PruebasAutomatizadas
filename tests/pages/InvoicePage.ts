@@ -338,8 +338,9 @@ export class InvoicePage {
     while (pendientes.length > 0) {
       const { sku, cantidad } = pendientes.shift() as ItemCarrito;
       await this.buscarSku.fill(sku);
+      const agregado = this.esperarAgregado(sku);
       await this.page.keyboard.press('Enter');
-      await this.page.waitForTimeout(2_000);
+      await agregado;
 
       const pendiente = this.infoPendiente.first();
       if (await pendiente.isVisible().catch(() => false)) {
@@ -397,6 +398,32 @@ export class InvoicePage {
       );
     }
     return cargados;
+  }
+
+  /**
+   * Espera a que el POS termine de procesar el Enter del buscador para `sku`.
+   *
+   * Medido en 4 traces (2026-12-11 → 16, 004-126 y 082-101, 62 SKUs): tras el
+   * Enter el FE hace `GET product/v1/<sku>` (termina a ~0.5 s) y, si el producto
+   * existe, `POST offers/v1/validate` (termina entre 1.0 y 1.6 s), que es lo
+   * último antes de que la fila y el total queden listos. Se espera esa
+   * respuesta, o un GET de producto no-OK (SKU inexistente).
+   *
+   * Tope de 2 s: el valor fijo que había antes. Un SKU que no dispare ninguna de
+   * las dos (p.ej. el de "Info adicional", no medido) espera lo mismo que antes:
+   * nunca es más lento que la espera fija que reemplaza.
+   */
+  private esperarAgregado(sku: string): Promise<unknown> {
+    return this.page
+      .waitForResponse(
+        (r) => {
+          const ruta = new URL(r.url()).pathname;
+          if (r.request().method() === 'POST' && ruta.endsWith('/api/offers/v1/validate')) return true;
+          return ruta.endsWith(`/api/product/v1/${sku}`) && !r.ok();
+        },
+        { timeout: 2_000 },
+      )
+      .catch(() => null);
   }
 
   /**
@@ -527,18 +554,30 @@ export class InvoicePage {
   /** Quita una fila del carrito con el tacho de esa fila (+ confirmación si aparece). */
   async quitarProducto(sku: string): Promise<void> {
     const eraElUltimo = (await this.skusEnCarrito()).length === 1;
-    await clickCustom(this.page.locator(`#mf_sale_product_list_table_trash_${sku}`));
-    await this.page.waitForTimeout(1_200);
-    // El tacho quita la fila sin confirmación (context.md §Trucos). Se mira con
-    // isVisible, que no espera: un clickJs a ciegas esperaba el botón hasta
-    // actionTimeout (20 s) en cada llamada antes de caer en el catch.
+    const fila = this.page.locator(`#mf_sale_product_list_table_row_${sku}`);
     const confirmar = this.confirmarEliminarBtn.first();
+    const totalAntes = await this.leerTotal();
+    await clickCustom(this.page.locator(`#mf_sale_product_list_table_trash_${sku}`));
+    // Antes 1.2 s fijos. El tacho quita la fila sin confirmación (context.md
+    // §Trucos): en el trace 2026-12-21_11-34-57 (004-112, 9 SKUs quitados) el FE
+    // recalcula con POST offers/v1/validate, que termina entre 0.45 y 0.66 s del
+    // click. Se espera lo que ocurra primero: la fila desaparece o aparece
+    // "Sí, eliminar" (no visto en ninguna corrida; se conserva por si acaso).
+    await expect
+      .poll(async () => (await fila.count()) === 0 || (await confirmar.isVisible().catch(() => false)), {
+        timeout: 10_000,
+      })
+      .toBe(true);
     if (await confirmar.isVisible().catch(() => false)) {
       await clickJs(confirmar).catch(() => undefined);
     }
-    await this.page
-      .locator(`#mf_sale_product_list_table_row_${sku}`)
-      .waitFor({ state: 'detached', timeout: 10_000 });
+    await fila.waitFor({ state: 'detached', timeout: 10_000 });
+    // La fila puede irse antes de que offers/validate recalcule el total: quien
+    // llama (armar) lee el total justo después como base del próximo SKU.
+    await expect
+      .poll(() => this.leerTotal(), { timeout: 3_000 })
+      .not.toBe(totalAntes)
+      .catch(() => console.log(`[InvoicePage.quitarProducto] ${sku}: el total no cambió en 3 s`));
     // FE 1.14.0 (trace Caso 6, 2026-11-27, CENTRO 082-104): quitar el ÚNICO
     // producto es "Eliminar factura": el POS borra el cliente y su buscador no
     // responde hasta recargar (candidato D-08). Se recarga y se reasigna el mismo

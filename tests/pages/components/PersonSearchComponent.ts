@@ -50,8 +50,20 @@ export class PersonSearchComponent {
     // documento y re-escribir el mismo valor no dispara la búsqueda → borrar antes.
     await this.documento.fill('');
     await this.documento.fill(doc);
+    // Antes 2.5 s fijos, que se quedaban cortos: GET person/v1 tardó 2.9, 3.3,
+    // 5.9 y 15.2 s en los traces 2026-12-11_11-44-43 y 2026-12-14_11-55-52, y la
+    // ventana de 3 s de cerrarDescuentosClienteSiAplica podía cerrarse antes de
+    // que llegara el cliente (y con él el modal de descuentos). Se espera la
+    // respuesta; tope de 30 s (> 15.2 s, el peor visto) y si no llega se sigue
+    // como antes. El documento va en la query: no se loguea la URL.
+    const persona = this.page
+      .waitForResponse(
+        (r) => r.request().method() === 'GET' && new URL(r.url()).pathname.endsWith('/api/person/v1'),
+        { timeout: 30_000 },
+      )
+      .catch(() => null);
     await clickCustom(this.buscar).catch(() => this.documento.press('Enter'));
-    await this.page.waitForTimeout(2_500);
+    if (!(await persona)) console.log('[PersonSearch] sin respuesta de person/v1 en 30 s');
     await this.cerrarDescuentosClienteSiAplica();
   }
 

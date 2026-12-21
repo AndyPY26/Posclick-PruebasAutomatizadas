@@ -92,6 +92,12 @@ export class CarritoConTope {
         if (e instanceof SinSkusCargadosError) continue;
         throw e;
       }
+      // cargarCarrito ya no espera 2 s fijos sino la respuesta de offers/validate:
+      // el total puede pintarse un instante después, y leerlo viejo daría precio 0.
+      await expect
+        .poll(() => this.invoice.leerTotal(), { timeout: 3_000 })
+        .not.toBe(antes)
+        .catch(() => console.log(`[cargarCarritoConTope] ${sku}: el total no cambió en 3 s`));
       const total = await this.invoice.leerTotal();
       if (total > maxTotal) {
         console.log(`[cargarCarritoConTope] ${sku} lleva el total a $${total} > $${maxTotal} → quitar`);

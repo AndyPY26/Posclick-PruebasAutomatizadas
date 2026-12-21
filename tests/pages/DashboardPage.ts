@@ -40,8 +40,11 @@ export class DashboardPage {
   private entregaProcesada = false;
 
   async goto(): Promise<void> {
+    // Sin espera fija tras networkidle (antes 3 s): en 4 goto medidos (trace
+    // 2026-12-14_11-55-52, 004-126) todas las llamadas del dashboard terminan
+    // antes de que networkidle resuelva (~2.5 s) y en esos 3 s no hubo ninguna
+    // llamada a la API. La tarjeta se espera por su condición real.
     await this.page.goto('/', { waitUntil: 'networkidle' });
-    await this.page.waitForTimeout(3_000);
     await this.irFacturacion.waitFor({ state: 'visible', timeout: 30_000 });
     // Modales accesorios (p.ej. lib-pending-orphan-payments) pueden quedar
     // sobre el dashboard y interceptar los clicks a las tarjetas IR.
@@ -157,7 +160,12 @@ export class DashboardPage {
       await this.goto();
       await this.resolverBloqueos();
       await clickCustom(this.irFacturacion);
-      await this.page.waitForTimeout(5_000);
+      // Antes 5 s fijos. Con la caja abierta, Facturación carga a ~0.3 s del
+      // click (trace 2026-12-14_11-55-52: GET sales/v1/suspended-transaction a
+      // +0.33 s). Con la caja cerrada no navega: se agotan los mismos 5 s de antes.
+      // El guard de Angular corre antes de cambiar la URL, así que /invoice ya es
+      // la ruta activada (y abrirFacturacionConCajaAbierta espera la carga).
+      await this.page.waitForURL(/\/pos-ui\/invoice/, { timeout: 5_000 }).catch(() => undefined);
       if (this.page.url().includes('/pos-ui/invoice')) return;
       console.log(
         `[Dashboard] intento ${intento + 1}: Facturación no abrió (url=${this.page.url()}) → Apertura de Caja`,
