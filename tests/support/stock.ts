@@ -1,5 +1,5 @@
 import { Page } from '@playwright/test';
-import { descartarSku, marcarConStock, registrarDisponible } from '../fixtures/dataset';
+import { descartarSku, marcarConStock, registrarDisponible } from './registro-skus';
 import { SKU_POOL } from '../fixtures/centros';
 import { capturarSesion, sesionDe } from './sesion-api';
 

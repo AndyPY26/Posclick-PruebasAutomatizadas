@@ -1,4 +1,5 @@
-import { SKU_POOL, datosCentro, type DatosCentro, type RangoTotal } from './centros';
+import { datosCentro, type DatosCentro, type RangoTotal } from './centros';
+import { skuPool } from '../support/registro-skus';
 
 /* ============================================================================
  * DATASET — datos de prueba y utilidades puras (sin DOM).
@@ -6,6 +7,8 @@ import { SKU_POOL, datosCentro, type DatosCentro, type RangoTotal } from './cent
  * Desde el 2026-11-27 las utilidades de DOM genéricas (`clickCustom`,
  * `clickJs`, `visibleEn`, `neutralizarOverlays`, `porTexto`, `cerrarDialogos`,
  * `mockImpresion`, `evidencia`) viven en `tests/support/dom.ts`.
+ * Desde el 2026-12-21 el registro de SKUs de la corrida (descartados, con
+ * stock, `skuPool()`) vive en `tests/support/registro-skus.ts`.
  * ==========================================================================*/
 
 /* ----------------------------------------------------------------------------
@@ -34,64 +37,6 @@ export function datosCaja(): DatosCentro {
 /** Rango del total para los casos que cobran en efectivo en el centro actual. */
 export function rangoEfectivo(): RangoTotal {
   return datosCaja().rangoEfectivo;
-}
-
-/* ----------------------------------------------------------------------------
- * SKUs: pool GENERAL para cualquier caja (centros.ts). Los que en esta caja no
- * existen o no tienen stock se descartan al detectarlos (InvoicePage) y ya no
- * se vuelven a ofrecer en la corrida. workers: 1 → un solo proceso, así que el
- * registro vale para todos los casos de la corrida.
- * --------------------------------------------------------------------------*/
-
-const skusDescartados = new Map<string, string>();
-const skusConStock = new Set<string>();
-// Unidades que validate-stock informó por SKU (quantityAvailable). Sirve para no
-// pedir más de lo que hay al subir cantidades (2026-12-17, 082-101).
-const skusDisponibles = new Map<string, number>();
-let stockConsultado = false;
-
-/** Marca un SKU como inservible en esta caja durante la corrida (con el motivo). */
-export function descartarSku(sku: string, motivo: string, silencioso = false): void {
-  if (skusDescartados.has(sku)) return;
-  skusDescartados.set(sku, motivo);
-  skusConStock.delete(sku);
-  skusDisponibles.delete(sku);
-  if (!silencioso) {
-    console.log(`[dataset] SKU ${sku} descartado en esta caja (${motivo}); quedan ${skuPool().length} en el pool`);
-  }
-}
-
-/** Registra que el POS reportó stock para el SKU en esta caja (validate-stock). */
-export function marcarConStock(sku: string): void {
-  if (!skusDescartados.has(sku)) skusConStock.add(sku);
-}
-
-/** Guarda las unidades disponibles del SKU en esta caja (última respuesta de validate-stock). */
-export function registrarDisponible(sku: string, unidades: number): void {
-  if (!skusDescartados.has(sku)) skusDisponibles.set(sku, unidades);
-}
-
-/** Unidades disponibles conocidas del SKU en esta caja; undefined si no hay dato. */
-export function disponibleConocido(sku: string): number | undefined {
-  return skusDisponibles.get(sku);
-}
-
-/** true si el SKU ya se confirmó con stock en esta caja durante la corrida. */
-export function tieneStockConocido(sku: string): boolean {
-  return skusConStock.has(sku);
-}
-
-/** La consulta anticipada de stock del pool se hace una vez por corrida (workers: 1). */
-export function stockYaConsultado(): boolean {
-  return stockConsultado;
-}
-export function marcarStockConsultado(): void {
-  stockConsultado = true;
-}
-
-/** SKUs del pool general que todavía no se descartaron en esta caja. */
-export function skuPool(): readonly string[] {
-  return SKU_POOL.filter((sku) => !skusDescartados.has(sku));
 }
 
 /* ----------------------------------------------------------------------------

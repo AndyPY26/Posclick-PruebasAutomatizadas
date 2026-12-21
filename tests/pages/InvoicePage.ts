@@ -1,25 +1,35 @@
-import { Page, expect, Locator } from '@playwright/test';
+import { Page, expect, Locator, Response } from '@playwright/test';
 import { clickCustom, clickJs, visibleEn } from '../support/dom';
 import type { ItemCarrito } from '../fixtures/dataset';
-import {
-  DATOS_FIJOS,
-  barajar,
-  descartarSku,
-  disponibleConocido,
-  generarImei,
-  marcarStockConsultado,
-  montoDe,
-  skuPool,
-  stockYaConsultado,
-  tieneStockConocido,
-} from '../fixtures/dataset';
-import { consultarStock, observarStock } from '../support/stock';
+import { DATOS_FIJOS, generarImei, montoDe } from '../fixtures/dataset';
+import { descartarSku, skuPool } from '../support/registro-skus';
+import { observarStock } from '../support/stock';
+import { CarritoConTope, SinSkusCargadosError } from '../support/carrito-con-tope';
 import { PersonSearchComponent } from './components/PersonSearchComponent';
 import { CargarFacturaDialog } from './CargarFacturaDialog';
 import { SuspendedTxDialog } from './SuspendedTxDialog';
 import { SupervisorAuthDialog } from './SupervisorAuthDialog';
 import { DeliveryPage } from './DeliveryPage';
 import { PaymentPage } from './PaymentPage';
+
+/** POST que crea la venta al pulsar Continuar del carrito. */
+const RUTA_TRANSACCION = /\/api\/sales\/v1\/transaction$/;
+
+/** Respuesta de `POST sales/v1/transaction` (el cuerpo se lee en segundo plano). */
+type RespuestaTx = { status: number; cuerpo: Promise<string> };
+
+/** "HTTP 500 DB_CONN_ERROR: <mensaje>" para el error y el log. */
+async function detalleTransaccion(tx: RespuestaTx | null): Promise<string> {
+  if (!tx) return 'sin respuesta HTTP de sales/v1/transaction';
+  const cuerpo = await tx.cuerpo;
+  try {
+    const j = JSON.parse(cuerpo) as { code?: string; message?: string; cause?: { code?: string } };
+    const codigo = j.cause?.code ?? j.code ?? '';
+    return `HTTP ${tx.status}${codigo ? ` ${codigo}` : ''}: ${j.message ?? ''}`.slice(0, 300);
+  } catch {
+    return `HTTP ${tx.status}: ${cuerpo.slice(0, 200)}`;
+  }
+}
 
 /**
  * Pantalla principal del POS: carrito de facturación (/pos-ui/invoice).
@@ -89,15 +99,12 @@ export class InvoicePage {
 
   readonly persona = new PersonSearchComponent(this.page);
 
-  /** Rango del último `cargarCarritoConTope`; null → el carrito no se armó con tope. */
-  private rangoTotal: { min: number; max: number } | null = null;
-
   /**
-   * Precio unitario de cada SKU agregado por `cargarCarritoConTope` (diferencia
-   * del total al agregarlo). Dura toda la vida de la Page para que la reposición
-   * tras "Validación de saldo" pueda subir cantidades de SKUs de pasadas anteriores.
+   * Algoritmo del carrito con tope (tests/support/carrito-con-tope.ts). Vive lo
+   * mismo que la Page: guarda el rango y los precios para reponer tras
+   * "Validación de saldo". Sin selectores: usa los métodos de esta Page.
    */
-  private readonly precios = new Map<string, number>();
+  private readonly carrito = new CarritoConTope(this, this.page);
 
   /* ---------- info adicional (modal intermedio al agregar SKU que lo exige) ---------- */
   private readonly ia = {
@@ -167,8 +174,27 @@ export class InvoicePage {
    * NO solicita ajuste de inventario: quita esos SKUs, los descarta para el
    * resto de la corrida, repone el carrito con otros del pool y reintenta
    * (hasta 3 rondas). Ver `reemplazarSinStock`.
+   *
+   * Si el POS responde "No se pudo generar la transacción", solo reintenta
+   * cuando el problema es de conexión (ver `esReintentable`).
    */
   async continuar(): Promise<PaymentPage> {
+    // Última respuesta de POST sales/v1/transaction: decide si el reintento es seguro.
+    let ultimaTx: RespuestaTx | null = null;
+    const escuchar = (res: Response): void => {
+      if (RUTA_TRANSACCION.test(res.url()) && res.request().method() === 'POST') {
+        ultimaTx = { status: res.status(), cuerpo: res.text().catch(() => '') };
+      }
+    };
+    this.page.on('response', escuchar);
+    try {
+      return await this.continuarHastaPago(() => ultimaTx);
+    } finally {
+      this.page.off('response', escuchar);
+    }
+  }
+
+  private async continuarHastaPago(ultimaTx: () => RespuestaTx | null): Promise<PaymentPage> {
     for (let ronda = 1; ; ronda++) {
       await this.pulsarContinuar();
       // Los "Cancelar"/"Continuar" que se ven detrás del modal son los del panel
@@ -192,17 +218,26 @@ export class InvoicePage {
         .catch(() => false);
       if (llego) break;
       const sinTransaccion = await this.errorTransaccion.isVisible().catch(() => false);
-      if (!sinTransaccion || intento === 3) {
-        const offline = await this.fueraDeLinea.isVisible().catch(() => false);
+      const offline = await this.fueraDeLinea.isVisible().catch(() => false);
+      const tx = ultimaTx();
+      const detalle = sinTransaccion ? ` (${await detalleTransaccion(tx)})` : '';
+      if (!sinTransaccion || intento === 3 || !this.esReintentable(tx, offline)) {
         throw new Error(
           'No se pudo pasar a /pos-ui/pay' +
-            (sinTransaccion ? ': el POS respondió "No se pudo generar la transacción"' : '') +
-            (offline ? ' y está "Fuera de línea" (perdió conexión con el backend).' : '.'),
+            (sinTransaccion ? `: el POS respondió "No se pudo generar la transacción"${detalle}` : '') +
+            (offline ? ' y está "Fuera de línea" (perdió conexión con el backend).' : '.') +
+            (sinTransaccion && !offline
+              ? ' Sin reintento: el backend respondió con el POS en línea, reintentar reenvía la misma ' +
+                'venta (transactionId vacío, no idempotente) y en las corridas del 11 y 14-dic nunca sirvió.'
+              : ''),
         );
       }
       // Visto el 2026-10-26: connection-status y sales/v1/transaction → 500 al
       // presionar Continuar. Se espera a que el POS vuelva en línea y se reintenta.
-      console.log(`[InvoicePage.continuar] intento ${intento}: "No se pudo generar la transacción" → esperar conexión y reintentar`);
+      console.log(
+        `[InvoicePage.continuar] intento ${intento}: "No se pudo generar la transacción"${detalle} ` +
+          'con el POS "Fuera de línea" → esperar conexión y reintentar',
+      );
       await this.page.keyboard.press('Escape');
       await this.errorTransaccion.waitFor({ state: 'hidden', timeout: 15_000 }).catch(() => undefined);
       await this.fueraDeLinea.waitFor({ state: 'hidden', timeout: 90_000 }).catch(() => undefined);
@@ -211,6 +246,22 @@ export class InvoicePage {
     }
     await pay.esperarCargada();
     return pay;
+  }
+
+  /**
+   * ¿Es seguro reenviar la venta? `POST sales/v1/transaction` va con
+   * `transactionId` vacío (el id lo pone el backend): no es idempotente, y si un
+   * intento fallido llegó a guardar algo, otro POST lo duplica.
+   *
+   * - POS "Fuera de línea" → sí: problema de conexión (2026-10-26), esperar sirve.
+   * - Sin respuesta HTTP registrada → sí: la venta no llegó al backend.
+   * - Respuesta del backend con el POS en línea (p.ej. 500 `DB_CONN_ERROR`
+   *   "Column 'co_secuencia' cannot be null") → no: es determinista. En las 6
+   *   corridas del 11 y 14-dic los 2 reintentos repitieron el mismo 500 con el
+   *   mismo body; no sirvieron y solo mandaban la venta otra vez.
+   */
+  private esReintentable(tx: RespuestaTx | null, offline: boolean): boolean {
+    return offline || tx === null;
   }
 
   /** Entrega futura: selecciona todo + autoriza supervisor + navega a /delivery. */
@@ -242,8 +293,25 @@ export class InvoicePage {
    * Carrito
    * ==========================================================================*/
 
-  cantidadInputLocator(sku: string): Locator {
+  private cantidadInputLocator(sku: string): Locator {
     return this.page.locator(`#mf_sale_product_list_table_quantity_${sku} input`);
+  }
+
+  /** Cantidad del SKU en el carrito; `porDefecto` si no se puede leer o no es un número > 0. */
+  async leerCantidad(sku: string, porDefecto: number): Promise<number> {
+    const valor = await this.cantidadInputLocator(sku).inputValue().catch(() => String(porDefecto));
+    return Number(valor) || porDefecto;
+  }
+
+  /**
+   * Escribe la cantidad del SKU y confirma con Tab. Este `p-inputnumber` sí
+   * acepta `fill` (context.md §Selectores, verificado 2026-11-27). No espera:
+   * el llamador decide cómo esperar el recálculo del total.
+   */
+  async fijarCantidad(sku: string, cantidad: number): Promise<void> {
+    const input = this.cantidadInputLocator(sku);
+    await input.fill(String(cantidad));
+    await input.press('Tab');
   }
 
   /**
@@ -322,7 +390,7 @@ export class InvoicePage {
         `saltados=${saltados.length} (${saltados.join(', ')})`,
     );
     if (cargados.length === 0) {
-      throw new Error(
+      throw new SinSkusCargadosError(
         'Ningún SKU del carrito pudo agregarse. Verifica que el pool general ' +
           '(tests/fixtures/centros.ts) tenga SKUs que existan en esta caja. SKUs probados: ' +
           saltados.join(', '),
@@ -337,7 +405,7 @@ export class InvoicePage {
    * tabla `mf_sale_product_list_table` con filas de id SIN sufijo
    * (`mf_sale_product_list_table_row_`) → se filtran los vacíos.
    */
-  private async skusEnCarrito(): Promise<string[]> {
+  async skusEnCarrito(): Promise<string[]> {
     const prefijo = 'mf_sale_product_list_table_row_';
     const ids = await this.page
       .locator(`[id^="${prefijo}"]`)
@@ -367,13 +435,10 @@ export class InvoicePage {
   }
 
   /**
-   * Resuelve un "Validación de saldo" sin pedir ajuste de inventario: cierra el
-   * modal con "Cancelar", quita del carrito los SKUs sin stock, los descarta
-   * para la corrida y repone el carrito.
-   *
-   * - Carrito armado con `cargarCarritoConTope` → se repone con el mismo rango.
-   * - Cualquier otro carrito (p.ej. el de una proforma) → no se repone: cambiar
-   *   sus ítems invalidaría el caso, así que falla con un mensaje de DATO.
+   * Resuelve un "Validación de saldo" sin pedir ajuste de inventario: lee los
+   * SKUs sin stock, cierra el modal con "Cancelar" y delega la reposición en
+   * `CarritoConTope.reponerSinStock` (baja cantidades o quita y descarta SKUs, y
+   * vuelve a armar con el mismo rango; un carrito sin tope falla con mensaje de DATO).
    */
   private async reemplazarSinStock(modal: Locator, ronda: number): Promise<void> {
     const sinStock = await this.skusEnValidacion(modal, await this.skusEnCarrito());
@@ -388,31 +453,7 @@ export class InvoicePage {
           'Revisa el modal en el trace.',
       );
     }
-    if (!this.rangoTotal) {
-      throw new Error(
-        `Sin stock en esta caja: ${sinStock.join(', ')}. Este carrito no se armó con tope ` +
-          '(p.ej. una proforma), así que no se reemplazan sus ítems.',
-      );
-    }
-    for (const sku of sinStock) {
-      // Si faltan unidades y no el producto, se baja la cantidad a lo disponible
-      // en vez de quitarlo (2026-12-17 10-16-40, 082-101: quitar Y09126 dejó el
-      // carrito en $93.19, por debajo de los $98.94 que tenía antes de subirlo).
-      const disponibles = disponibleConocido(sku) ?? 0;
-      const input = this.cantidadInputLocator(sku);
-      const pedidas = Number(await input.inputValue().catch(() => '0')) || 0;
-      if (disponibles > 0 && disponibles < pedidas) {
-        console.log(`[InvoicePage.continuar] ${sku}: pide x${pedidas}, hay ${disponibles} → bajar cantidad`);
-        const antes = await this.leerTotal();
-        await input.fill(String(disponibles));
-        await input.press('Tab');
-        await expect.poll(() => this.leerTotal(), { timeout: 10_000 }).not.toBe(antes);
-        continue;
-      }
-      descartarSku(sku, 'sin stock');
-      await this.quitarProducto(sku);
-    }
-    await this.cargarCarritoConTope(this.rangoTotal.min, this.rangoTotal.max);
+    await this.carrito.reponerSinStock(sinStock);
   }
 
   /** Cierra el modal "Producto no encontrado" si quedó abierto tras un SKU inexistente. */
@@ -432,151 +473,15 @@ export class InvoicePage {
   }
 
   /**
-   * Arma un carrito cuyo total quede dentro de [minTotal, maxTotal].
-   *
-   * Los precios no están en el dataset: se agregan SKUs aleatorios de a 1 unidad,
-   * se lee el total real tras cada uno y, si se pasa del tope, se quita ese SKU.
-   * Útil para esquivar el límite de $2,000 por pago en efectivo (D-07).
-   *
-   * Si el pool del centro se agota sin llegar a `minTotal` (centros con pocos
-   * SKUs), sube la cantidad de TODOS los artículos del carrito con precio
-   * conocido (también los de pasadas anteriores, p.ej. en la reposición tras
-   * "Validación de saldo"), del más caro al más barato, sin pedir más unidades
-   * de las que informó validate-stock y sin pasarse del tope. La suba se reparte:
-   * si un SKU llega a su máximo sin alcanzar el mínimo, se sigue con el próximo.
+   * Arma un carrito cuyo total quede dentro de [minTotal, maxTotal] (D-07). El
+   * algoritmo vive en `tests/support/carrito-con-tope.ts` (`CarritoConTope.armar`):
+   * SKUs de a 1 (primero los de stock conocido), quita el que pasa del tope y,
+   * si el pool se agota bajo el mínimo, sube cantidades del más caro al más barato.
    *
    * @returns los items del carrito con su cantidad final.
    */
-  async cargarCarritoConTope(minTotal: number, maxTotal: number, maxIntentos = 40): Promise<ItemCarrito[]> {
-    // Recordado para que `continuar()` pueda reponer con el mismo rango si
-    // aparece "Validación de saldo".
-    this.rangoTotal = { min: minTotal, max: maxTotal };
-    await this.consultarStockDelPoolUnaVez();
-    const enCarrito = new Set(await this.skusEnCarrito());
-    // Primero los SKUs con stock confirmado en esta caja; después el resto, al azar.
-    const libres = barajar(skuPool().filter((s) => !enCarrito.has(s)));
-    const pool = [
-      ...libres.filter((s) => tieneStockConocido(s)),
-      ...libres.filter((s) => !tieneStockConocido(s)),
-    ].slice(0, maxIntentos);
-    const cargados: (ItemCarrito & { precio: number })[] = [];
-    for (const sku of pool) {
-      const antes = await this.leerTotal();
-      if (antes >= minTotal) break;
-      try {
-        // Sin reponer: este bucle ya elige el siguiente SKU del pool.
-        await this.cargarCarrito([{ sku, cantidad: 1 }], { reponer: false });
-      } catch {
-        continue; // SKU inexistente en la caja (ya quedó descartado)
-      }
-      const total = await this.leerTotal();
-      if (total > maxTotal) {
-        console.log(`[cargarCarritoConTope] ${sku} lleva el total a $${total} > $${maxTotal} → quitar`);
-        await this.quitarProducto(sku);
-        continue;
-      }
-      cargados.push({ sku, cantidad: 1, precio: total - antes });
-      this.precios.set(sku, total - antes);
-      console.log(`[cargarCarritoConTope] +${sku} → total=$${total}`);
-    }
-
-    if ((await this.leerTotal()) < minTotal) {
-      console.log(`[cargarCarritoConTope] pool agotado bajo $${minTotal} → subir cantidades`);
-      const candidatos = (await this.skusEnCarrito())
-        .filter((sku) => (this.precios.get(sku) ?? 0) > 0)
-        .sort((a, b) => (this.precios.get(b) ?? 0) - (this.precios.get(a) ?? 0));
-      for (const sku of candidatos) {
-        if ((await this.leerTotal()) >= minTotal) break;
-        await this.subirCantidadHastaMinimo(sku, this.precios.get(sku) ?? 0, minTotal, maxTotal);
-      }
-    }
-
-    // Cantidades reales tras la suba (las usa la entrega futura).
-    for (const item of cargados) {
-      item.cantidad = Number(await this.cantidadInputLocator(item.sku).inputValue().catch(() => '1')) || 1;
-    }
-    const final = await this.leerTotal();
-    const resumen = cargados.map((i) => (i.cantidad > 1 ? `${i.sku}x${i.cantidad}` : i.sku));
-    console.log(`[cargarCarritoConTope] total final=$${final} skus=${resumen.join(', ')}`);
-    if (final < minTotal || final > maxTotal) {
-      throw new Error(
-        `No se pudo armar un carrito entre $${minTotal} y $${maxTotal} (quedó en $${final}).`,
-      );
-    }
-    return cargados.map(({ sku, cantidad }) => ({ sku, cantidad }));
-  }
-
-  /**
-   * Una vez por corrida: consulta el stock de todo el pool en esta caja con el
-   * mismo endpoint que usa el POS al Continuar (ver tests/support/stock.ts). Los
-   * SKUs sin stock quedan descartados antes de tocar el carrito. Si la consulta
-   * no responde, se sigue con el modo al azar + "Validación de saldo".
-   */
-  private async consultarStockDelPoolUnaVez(): Promise<void> {
-    if (stockYaConsultado()) return;
-    const pool = skuPool();
-    const conStock = await consultarStock(this.page, pool);
-    if (conStock === null) {
-      // Sin sesión capturada aún o endpoint caído: se reintenta en el próximo carrito.
-      console.log('[cargarCarritoConTope] consulta de stock no disponible → SKUs al azar');
-      return;
-    }
-    marcarStockConsultado();
-    // Solo el conteo: la lista de SKUs sin stock inundaba la salida.
-    console.log(`[cargarCarritoConTope] stock en esta caja: ${conStock.length} de ${pool.length} SKUs del pool`);
-  }
-
-  /**
-   * Sube la cantidad de `sku` en el carrito hacia `minTotal`. Calcula las
-   * unidades con el precio unitario y corrige con el total real que muestra el
-   * POS (descuentos por volumen). Nunca pide más unidades de las que informó
-   * validate-stock (`disponibleConocido`; sin dato, no hay límite) ni se pasa de
-   * `maxTotal`. Si no alcanza el mínimo, deja el SKU en la mayor cantidad
-   * válida (no vuelve a 1) para que el próximo SKU sume sobre eso.
-   *
-   * @returns true si el total alcanzó `minTotal`.
-   */
-  private async subirCantidadHastaMinimo(
-    sku: string,
-    precio: number,
-    minTotal: number,
-    maxTotal: number,
-  ): Promise<boolean> {
-    if (precio <= 0) return false;
-    const input = this.cantidadInputLocator(sku);
-    const actual = Number(await input.inputValue().catch(() => '1')) || 1;
-    const tope = disponibleConocido(sku) ?? Number.POSITIVE_INFINITY;
-    const totalAntes = await this.leerTotal();
-    const faltan = Math.ceil((minTotal - totalAntes) / precio);
-    const caben = Math.floor((maxTotal - totalAntes) / precio);
-    const extra = Math.min(faltan, caben, tope - actual);
-    if (extra <= 0) {
-      const motivo = tope - actual <= 0 ? `sin más unidades (hay ${tope})` : 'no cabe en el rango';
-      console.log(`[cargarCarritoConTope] ${sku} ($${precio}) ${motivo} → siguiente`);
-      return false;
-    }
-
-    let valida = actual; // última cantidad que dejó el total dentro del tope
-    for (let n = actual + extra; n <= Math.min(actual + extra + 3, tope); n++) {
-      await input.fill(String(n));
-      await input.press('Tab');
-      await this.page.waitForTimeout(1_500);
-      const total = await this.leerTotal();
-      const real = Number(await input.inputValue().catch(() => String(n))) || n;
-      const disp = Number.isFinite(tope) ? `, hay ${tope}` : '';
-      console.log(`[cargarCarritoConTope] ${sku} x${n} (POS: x${real}${disp}) → total=$${total}`);
-      if (total > maxTotal) {
-        // Se pasó del tope: volver a la última cantidad válida.
-        await input.fill(String(valida));
-        await input.press('Tab');
-        await this.page.waitForTimeout(1_500);
-        return false;
-      }
-      if (real < n) return total >= minTotal; // el POS recortó la cantidad: queda lo que aceptó
-      valida = n;
-      if (total >= minTotal) return true;
-    }
-    return false;
+  cargarCarritoConTope(minTotal: number, maxTotal: number, maxIntentos = 40): Promise<ItemCarrito[]> {
+    return this.carrito.armar(minTotal, maxTotal, maxIntentos);
   }
 
   /**
@@ -624,7 +529,13 @@ export class InvoicePage {
     const eraElUltimo = (await this.skusEnCarrito()).length === 1;
     await clickCustom(this.page.locator(`#mf_sale_product_list_table_trash_${sku}`));
     await this.page.waitForTimeout(1_200);
-    await clickJs(this.confirmarEliminarBtn.first()).catch(() => undefined);
+    // El tacho quita la fila sin confirmación (context.md §Trucos). Se mira con
+    // isVisible, que no espera: un clickJs a ciegas esperaba el botón hasta
+    // actionTimeout (20 s) en cada llamada antes de caer en el catch.
+    const confirmar = this.confirmarEliminarBtn.first();
+    if (await confirmar.isVisible().catch(() => false)) {
+      await clickJs(confirmar).catch(() => undefined);
+    }
     await this.page
       .locator(`#mf_sale_product_list_table_row_${sku}`)
       .waitFor({ state: 'detached', timeout: 10_000 });
