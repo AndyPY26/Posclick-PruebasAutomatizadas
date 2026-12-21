@@ -7,8 +7,6 @@ import { mockImpresion } from '../support/dom';
 /**
  * Fixtures de Playwright para la suite POSCLICK.
  *
- * - `loginPage` / `dashboardPage` → instancias sueltas para flujos puntuales
- *   (p.ej. global-setup o tests que arrancan en una pantalla específica).
  * - `pos` → fixture compuesto para los flujos de negocio: hace
  *   mock de impresión + login SSO + liberar entregas de caja pendientes +
  *   abrir Facturación, y entrega las Pages ya listas.
@@ -29,26 +27,18 @@ export type PosContext = {
 };
 
 type Fixtures = {
-  loginPage: LoginPage;
-  dashboardPage: DashboardPage;
   pos: PosContext;
 };
 
 export const test = base.extend<Fixtures>({
-  loginPage: async ({ page }, use) => {
-    await use(new LoginPage(page));
-  },
-  dashboardPage: async ({ page }, use) => {
-    await use(new DashboardPage(page));
-  },
   pos: async ({ page }, use) => {
     await mockImpresion(page);
     const login = new LoginPage(page);
     await login.loginSSO();
     const dashboard = new DashboardPage(page);
-    // Sin apertura de caja, Facturación responde "Acceso denegado".
-    await dashboard.asegurarCajaAbierta();
-    const invoice = await dashboard.irAFacturacion();
+    // Sin apertura de caja, Facturación responde "Acceso denegado". La
+    // comprobación ya entra a Facturación: se queda ahí, sin volver al dashboard.
+    const invoice = await dashboard.abrirFacturacionConCajaAbierta();
     await use({ page, dashboard, invoice });
   },
 });

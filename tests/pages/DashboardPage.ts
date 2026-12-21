@@ -69,20 +69,6 @@ export class DashboardPage {
     return hist;
   }
 
-  async irAAperturaCaja(): Promise<BoxOpeningPage> {
-    await clickCustom(this.irAperturaCaja);
-    const bo = new BoxOpeningPage(this.page);
-    await bo.esperarCargada();
-    return bo;
-  }
-
-  /** Verifica rápido si Facturación navega — señal de caja abierta. */
-  private async puedeFacturar(): Promise<boolean> {
-    await clickCustom(this.irFacturacion);
-    await this.page.waitForTimeout(4_000);
-    return this.page.url().includes('/pos-ui/invoice');
-  }
-
   /**
    * Click DOM en el primer <button> visible cuyo texto matchee. Necesario porque
    * `goto()` pone pointer-events:none en las máscaras de dialog (y eso se hereda
@@ -143,17 +129,36 @@ export class DashboardPage {
    *     (POST /pos/v1/open → 204).
    *  3. Reintenta hasta 5 veces porque la caja puede quedar en
    *     estados intermedios (Angular guard tarda en refrescar).
+   *
+   * Deja el POS en el dashboard (lo usa globalSetup). Para entrar a facturar,
+   * `abrirFacturacionConCajaAbierta()` evita la vuelta al dashboard.
    */
   async asegurarCajaAbierta(): Promise<void> {
+    await this.entrarAFacturacionAbriendoCaja();
+    await this.goto();
+  }
+
+  /**
+   * Igual que `asegurarCajaAbierta()`, pero se queda en /pos-ui/invoice: la
+   * comprobación de caja abierta YA entra a Facturación, así que volver al
+   * dashboard y entrar de nuevo con `irAFacturacion()` solo costaba tiempo
+   * (goto con networkidle + 3 s + otro click). Lo usa el fixture `pos`.
+   */
+  async abrirFacturacionConCajaAbierta(): Promise<InvoicePage> {
+    await this.entrarAFacturacionAbriendoCaja();
+    const invoice = new InvoicePage(this.page);
+    await invoice.esperarCargada();
+    return invoice;
+  }
+
+  /** Bucle de apertura: termina con el POS en /pos-ui/invoice o lanza. */
+  private async entrarAFacturacionAbriendoCaja(): Promise<void> {
     for (let intento = 0; intento < 5; intento++) {
       await this.goto();
       await this.resolverBloqueos();
       await clickCustom(this.irFacturacion);
       await this.page.waitForTimeout(5_000);
-      if (this.page.url().includes('/pos-ui/invoice')) {
-        await this.goto();
-        return;
-      }
+      if (this.page.url().includes('/pos-ui/invoice')) return;
       console.log(
         `[Dashboard] intento ${intento + 1}: Facturación no abrió (url=${this.page.url()}) → Apertura de Caja`,
       );
