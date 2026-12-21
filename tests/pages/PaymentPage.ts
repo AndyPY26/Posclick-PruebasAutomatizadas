@@ -1,4 +1,4 @@
-import { Page, Locator, expect } from '@playwright/test';
+import { Page, expect } from '@playwright/test';
 import { montoDe } from '../fixtures/dataset';
 import { clickCustom, clickJs, visibleEn } from '../support/dom';
 import { CreditoPyccaForm } from './components/CreditoPyccaForm';
@@ -23,6 +23,18 @@ export class PaymentPage {
   readonly modalRegalo = this.page
     .getByRole('dialog')
     .filter({ hasText: /Seleccionar (regalo|Productos)/ });
+  /**
+   * Modal "Descuentos disponibles" que abre "Continuar" de /pay para clientes
+   * con descuento (colaborador/permanente): un radio por descuento, "Cancelar" y
+   * "Aceptar" (deshabilitado hasta elegir uno). Visto en el DOM al fallar el
+   * Caso 6 (corrida 2026-12-21_10-15-56, CENTRO 004-112): `dialog` > heading
+   * "Descuentos disponibles" (h2) > radio "Dscto. Permanente/Colabora.".
+   * NO es "Descuentos disponibles para el cliente" (carrito, solo Aceptar, ver
+   * PersonSearchComponent): `exact` en el heading evita confundirlos.
+   */
+  private readonly modalDescuentos = this.page.getByRole('dialog').filter({
+    has: this.page.getByRole('heading', { name: 'Descuentos disponibles', exact: true }),
+  });
   readonly valorTotalRow = this.page.locator('text=Valor total').locator('..');
   // Input "Valor a pagar" en /pos-ui/pay.
   // DOM 2026-10-15: #valueToPay es el wrapper <p-inputnumber>, no un <input>.
@@ -45,7 +57,6 @@ export class PaymentPage {
   private readonly procesarBtn = this.page
     .locator('button.p-button-success:has-text("Procesar"), button:has-text("Procesar")')
     .first();
-  private readonly aceptarDialogo = this.page.locator('p-dialog button:has-text("Aceptar")');
   // Modal "Registro de pago en efectivo" (FE 1.13.0).
   private readonly pagarMontoInput = this.page.locator('input#paymentAmount');
   private readonly recibidoInput = this.page.locator('input#receivedAmount');
@@ -159,6 +170,40 @@ export class PaymentPage {
   }
 
   /**
+   * Elige el descuento del modal "Descuentos disponibles" y acepta (decisión QA
+   * 2026-12-21: si el POS lo ofrece, se toma; si no aparece, el cobro es el normal).
+   * El descuento baja el total con el pago ya registrado: queda sobrepago, que
+   * `registrarEfectivoHastaCubrir` resuelve borrando el pago y repagando.
+   */
+  private async aplicarDescuentoDisponible(): Promise<void> {
+    const modal = this.modalDescuentos.first();
+    // La corrida que lo mostró tenía una sola opción; se registra cuál se elige.
+    const opcion = modal.getByRole('radio').first();
+    const etiqueta = ((await opcion.getAttribute('aria-label').catch(() => null)) ??
+      (await modal.innerText().catch(() => ''))).replace(/\s+/g, ' ').slice(0, 120);
+    console.log(`[pagarEnEfectivo] modal "Descuentos disponibles" → elegir: ${etiqueta}`);
+    const antes = (await this.leerResumen()).descuento;
+    await clickJs(opcion).catch(() => opcion.click({ force: true }));
+    const aceptar = modal.getByRole('button', { name: 'Aceptar' });
+    // Aceptar se habilita solo con un descuento elegido: confirma que el radio tomó.
+    await expect(aceptar).toBeEnabled({ timeout: 5_000 });
+    await clickCustom(aceptar);
+    await modal.waitFor({ state: 'hidden', timeout: 15_000 });
+    // Esperar a que el resumen refleje el descuento antes de recalcular el pago.
+    try {
+      await expect
+        .poll(async () => (await this.leerResumen()).descuento, { timeout: 10_000 })
+        .toBeGreaterThan(antes);
+    } catch {
+      console.log('[pagarEnEfectivo] el resumen no mostró descuento nuevo en 10 s → se sigue con el total actual');
+    }
+    const r = await this.leerResumen();
+    console.log(
+      `[pagarEnEfectivo] descuento aplicado → total=$${r.total} descuento=$${r.descuento} pendiente=$${r.pendiente}`,
+    );
+  }
+
+  /**
    * Registra pagos en efectivo hasta que el pendiente del resumen llegue a 0.
    * Cada pago se limita a $2,000 (tope por transacción en efectivo; ver D-07).
    */
@@ -203,8 +248,11 @@ export class PaymentPage {
   /**
    * Pago completo en efectivo (FE 1.13.0):
    *  1. Registrar pagos hasta pendiente $0.
-   *  2. Continuar → puede aparecer "Seleccionar regalo"; el regalo agrega su
-   *     precio al total → volver al paso 1 y Continuar de nuevo.
+   *  2. Continuar → puede aparecer:
+   *     - "Descuentos disponibles" (cliente con descuento): se elige y acepta;
+   *       el total baja → volver al paso 1 y Continuar de nuevo.
+   *     - "Seleccionar regalo": el regalo agrega su precio al total → idem.
+   *     Sin ninguno de los dos, el cobro sigue normal.
    *  3. Confirmar cada modal "Procesando Pago" (uno por pago) con "Procesar".
    */
   async pagarEnEfectivo(): Promise<void> {
@@ -212,6 +260,14 @@ export class PaymentPage {
       await this.registrarEfectivoHastaCubrir();
       await clickCustom(this.continuarBtn);
       await this.page.waitForTimeout(2_000);
+      // Una sola espera para los dos modales posibles: el camino sin modales
+      // no suma tiempo respecto de antes (la misma espera de 4 s del regalo).
+      const hayModal = await visibleEn(this.modalDescuentos.or(this.modalRegalo).first(), 4_000);
+      if (!hayModal) break;
+      if (await this.modalDescuentos.first().isVisible().catch(() => false)) {
+        await this.aplicarDescuentoDisponible();
+        continue;
+      }
       if (!(await this.resolverRegaloSiAplica())) break;
       const r = await this.leerResumen();
       console.log(`[pagarEnEfectivo] regalo agregado → total=$${r.total} pendiente=$${r.pendiente}`);
@@ -271,6 +327,3 @@ export class PaymentPage {
     return this.credito;
   }
 }
-
-// Reexportado por compatibilidad: antes vivía en este archivo.
-export { CreditoPyccaForm } from './components/CreditoPyccaForm';
