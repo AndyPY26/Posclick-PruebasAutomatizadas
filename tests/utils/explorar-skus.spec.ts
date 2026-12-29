@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import { test } from '../fixtures/pos.fixture';
-import { barajar, cajaActual, skuPool, tomarCedulas } from '../fixtures/dataset';
+import { barajar, cajaActual, tomarCedulas } from '../fixtures/dataset';
+import { skuPool } from '../support/registro-skus';
 
 /**
  * Utilidad (no es un caso de negocio): reporta qué SKUs del pool GENERAL

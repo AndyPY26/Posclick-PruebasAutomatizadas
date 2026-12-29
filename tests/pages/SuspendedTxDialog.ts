@@ -18,9 +18,6 @@ export class SuspendedTxDialog {
   readonly sinDatos = this.page.locator(
     'text=/No se encontraron datos|No hay datos|Sin registros|No se han encontrado/i',
   );
-  readonly sinPendientes = this.page.locator(
-    'text=/No se encontraron transacciones suspendidas|No hay transacciones suspendidas|Sin transacciones suspendidas/i',
-  );
   private readonly radios = this.page.locator('input[type=radio][name="selectedTransaction"]');
   private readonly recuperarBtn = this.page.locator(
     '[id="mf_sale_recover-suspended-sales-transactions_accept_button"] button, button:has-text("Recuperar")',
@@ -49,16 +46,5 @@ export class SuspendedTxDialog {
   async contarTransacciones(): Promise<number> {
     await this.esperarVisible();
     return this.radios.count();
-  }
-
-  /** Verificación semántica: no hay transacciones suspendidas (0 radios). */
-  async esperarSinTransacciones(timeout = 15_000): Promise<void> {
-    await this.esperarVisible(timeout);
-    const count = await this.radios.count();
-    if (count > 0) {
-      throw new Error(
-        `Se esperaban 0 transacciones suspendidas pero hay ${count} radios en el modal.`,
-      );
-    }
   }
 }

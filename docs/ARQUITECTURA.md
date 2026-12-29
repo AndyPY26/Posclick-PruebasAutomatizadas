@@ -17,19 +17,29 @@ que la suite **escribe** es `CAJA_ACTUAL` (en `globalSetup`).
 
 ## 1.2 Estado compartido
 
-Hay cuatro formas de estado, en orden de alcance:
+Hay cinco formas de estado, en orden de alcance:
 
-1. **Cross-proceso:** `process.env.CAJA_ACTUAL`. Escrito en `globalSetup` (proceso
-   main), leído en los workers por herencia de entorno. Es el único acoplamiento
-   global real, y es deliberado: Playwright no ofrece otro canal main→worker sin
-   tocar disco.
-2. **Por test:** el fixture `pos`. Cada test obtiene browser, contexto, sesión SSO
+1. **Cross-proceso:** `process.env.CAJA_ACTUAL` (y `E2E_OFERTA_VERIFICADA`). Escrito
+   en `globalSetup` (proceso main), leído en los workers por herencia de entorno.
+   Es deliberado: Playwright no ofrece otro canal main→worker sin tocar disco.
+2. **Por proceso worker (memoria del módulo):** `tests/support/registro-skus.ts`
+   (SKUs descartados, con stock, unidades disponibles, consulta de stock ya hecha).
+   Con `workers: 1` lo comparten los casos de la corrida, **pero Playwright
+   reinicia el worker tras un test fallido**: después de un rojo el registro arranca
+   vacío y la consulta de stock del pool se repite. Solo cuesta tiempo, no cambia
+   resultados. Hasta el 2026-12-21 vivía en `dataset.ts`.
+3. **Por test:** el fixture `pos`. Cada test obtiene browser, contexto, sesión SSO
    y Page Objects nuevos. **No hay reutilización de `storageState`** — cada caso
    paga el login completo a cambio de aislamiento total.
-3. **De instancia (canal de retorno secundario):** `BoxOpeningPage.ultimoRechazo` y
+4. **De instancia (canal de retorno secundario):** `BoxOpeningPage.ultimoRechazo` y
    `PrintHistoryPage.sinDocumentosVisto`. Son campos mutables públicos que llevan
-   información al caller porque el método principal devuelve otra cosa.
-4. **Estado del POS (el más importante y el no gestionado por la suite):** caja
+   información al caller porque el método principal devuelve otra cosa. También
+   es de instancia el `CarritoConTope` que crea cada `InvoicePage`
+   (`tests/support/carrito-con-tope.ts`, desde 2026-12-21): guarda el rango y los
+   precios unitarios del último carrito para reponerlo tras "Validación de saldo".
+   No declara selectores: todo lo hace a través de métodos de `InvoicePage`, que
+   importa como tipo para no formar un ciclo de módulos.
+5. **Estado del POS (el más importante y el no gestionado por la suite):** caja
    abierta, transacciones suspendidas, pagos huérfanos, entregas pendientes. La
    suite **no lo resetea, lo reconcilia** — `resolverBloqueos()` y los `*SiAplica`
    existen justamente para absorber estado sucio de corridas abortadas.
@@ -72,6 +82,7 @@ Cuatro reglas no obvias ya codificadas, que conviene respetar al escribir códig
 | Punto | Por qué importa |
 |---|---|
 | **`useDefineForClassFields: false`** en `tsconfig.json` | Las Pages declaran locators como campos que usan `this.page`. Con `true`, los campos se inicializan antes que el constructor y **todas las Pages revientan** con `Cannot read properties of undefined`. No "modernizar" este flag |
+| **`noUnusedLocals` / `noUnusedParameters`** en `tsconfig.json` (2026-12-21) | `npm run typecheck` falla con imports, campos privados o parámetros sin usar: el código muerto no se acumula. Un parámetro que se ignora a propósito lleva `_` delante (p. ej. `datosCentro(_centro)`). Los miembros **públicos** sin uso no los detecta: revisarlos a mano al quitar un caso |
 | **`readonly string[]`** en `SKU_POOL` / `skuPool()` | Impide mutar el pool (`sort()` muta in situ): por eso se copia antes de barajar. Evita que el pool quede reordenado entre casos |
 | **Getters en `datosCentro()` y `CREDENCIALES`** | Satisfacen propiedades `readonly` pero leen el `.env` al acceder. Permiten `playwright test --list` sin `.env` cargado |
 | **`base.extend<Fixtures>`** en `pos.fixture.ts` | Tipa `async ({ pos })` en el spec. Un fixture nuevo sin declararlo en `Fixtures` no compila |

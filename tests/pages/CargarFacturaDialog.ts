@@ -11,7 +11,6 @@ export class CargarFacturaDialog {
 
   readonly dialogo = this.page.locator('text=Cargar factura');
   private readonly tabOfertaEspecial = this.page.locator('text=Oferta Especial');
-  private readonly tabPostVenta = this.page.locator('text=Post Venta');
   private readonly numeroAutorizacion = this.page.locator('input[placeholder="Ej: 123456"]');
   private readonly numeroDocumento = this.page.locator('input[placeholder="Ej: 1234567890"]');
   private readonly buscarBtn = this.page.locator('button:has-text("Buscar")');

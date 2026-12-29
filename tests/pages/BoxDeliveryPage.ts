@@ -16,18 +16,23 @@ import { SupervisorAuthDialog } from './SupervisorAuthDialog';
 export class BoxDeliveryPage {
   constructor(private readonly page: Page) {}
 
-  // Form read-only con datos de contexto
-  readonly inputLugar = this.page.locator('#mf_posop_box_delivery_place');
+  // Form read-only con datos de contexto (lugar, cajero y código también tienen
+  // id `mf_posop_box_delivery_*`; se quitaron por no usarse, ver git log).
   readonly inputCaja = this.page.locator('#mf_posop_box_delivery_box');
   readonly inputFecha = this.page.locator('#mf_posop_box_delivery_date');
-  readonly inputCajero = this.page.locator('#mf_posop_box_delivery_cashierName');
-  readonly inputCodigoCajero = this.page.locator('#mf_posop_box_delivery_cashier_code');
 
   // El <button> vive dentro de <lib-button><p-button id="...">: se clickea con
   // clickCustom. Antes era `button:has-text("Procesar")` (nivel 6, texto).
   private readonly procesarBtn = this.page.locator('#mf_posop_box_delivery_button_accept');
-  readonly exitoModal = this.page.locator('#mf_posop_box_delivery_success_modal');
-  readonly exito = this.exitoModal; // alias retro-compat
+  /**
+   * Confirmación de éxito: el "Aceptar" del modal "La caja X fue entregada con
+   * éxito". El host `#mf_posop_box_delivery_success_modal` queda vacío y oculto
+   * aunque el modal se vea (su contenido se dibuja en otro nodo), así que
+   * esperar ese id daba "sin modal de éxito" con la entrega hecha. El botón
+   * conserva su id y SÍ es visible: corrida 2026-12-21_10-06-49, CENTRO 004-112,
+   * "[Dashboard] diálogos visibles: … #mf_posop_box_delivery_success_modal_button_accept".
+   */
+  readonly exitoModal = this.page.locator('#mf_posop_box_delivery_success_modal_button_accept');
 
   async esperarCargada(): Promise<void> {
     await this.page.waitForURL(/box-delivery/, { timeout: 30_000 });
@@ -64,8 +69,6 @@ export class BoxDeliveryPage {
    *
    * Devuelve `true` solo si el FE confirmó con el modal de éxito. Antes esperaba
    * 5 s fijos y devolvía siempre: un rechazo del backend pasaba por entrega hecha.
-   * TODO: confirmar selector — `#mf_posop_box_delivery_success_modal` existe y es
-   * único, pero no se vio volverse visible (el mapeo no ejerció "Procesar").
    */
   async procesarYAutorizar(): Promise<boolean> {
     await clickCustom(this.procesarBtn);

@@ -122,6 +122,8 @@ tests/
   fixtures/dataset.ts            SOLO datos: centro, credenciales lazy, DATOS_FIJOS, aleatorio() sembrado
   fixtures/pos.fixture.ts        fixture `pos` = mock impresión + login + caja + Facturación
   support/dom.ts                 utilidades DOM genéricas (clickCustom, clickJs, visibleEn, …)
+  support/registro-skus.ts       estado de la corrida: SKUs descartados / con stock, skuPool()
+  support/carrito-con-tope.ts    algoritmo del carrito en rango (D-07); sin selectores, usa InvoicePage
   pages/*.ts                     11 Page Objects + components/ (PersonSearchComponent, CreditoPyccaForm)
   utils/explorar-skus.spec.ts    proyecto "utilidades", no es un caso
 ```

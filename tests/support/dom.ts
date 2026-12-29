@@ -16,15 +16,19 @@ import { Locator, Page } from '@playwright/test';
  * Va por JS y no por mouse porque `DashboardPage.goto()` pone
  * `pointer-events: none` en las máscaras de diálogo (y eso se hereda a los
  * botones de adentro), de modo que un click de mouse no llega. El fallback a
- * `click({ force: true })` cubre el caso en que el evaluate falle.
+ * `click({ force: true })` cubre el caso en que el evaluate falle y también
+ * el de un elemento sin <button> propio ni interno: antes ese caso no hacía
+ * nada y no avisaba (`btn?.click()` sin botón no lanza), y el fallback nunca corría.
  */
 export async function clickCustom(locator: Locator): Promise<void> {
-  await locator
+  const clickeado = await locator
     .evaluate((el: HTMLElement) => {
       const btn = el.tagName === 'BUTTON' ? el : (el.querySelector('button') as HTMLElement | null);
       btn?.click();
+      return !!btn;
     })
-    .catch(async () => locator.click({ force: true }));
+    .catch(() => false);
+  if (!clickeado) await locator.click({ force: true });
 }
 
 /**

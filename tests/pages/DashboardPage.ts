@@ -40,8 +40,11 @@ export class DashboardPage {
   private entregaProcesada = false;
 
   async goto(): Promise<void> {
+    // Sin espera fija tras networkidle (antes 3 s): en 4 goto medidos (trace
+    // 2026-12-14_11-55-52, 004-126) todas las llamadas del dashboard terminan
+    // antes de que networkidle resuelva (~2.5 s) y en esos 3 s no hubo ninguna
+    // llamada a la API. La tarjeta se espera por su condición real.
     await this.page.goto('/', { waitUntil: 'networkidle' });
-    await this.page.waitForTimeout(3_000);
     await this.irFacturacion.waitFor({ state: 'visible', timeout: 30_000 });
     // Modales accesorios (p.ej. lib-pending-orphan-payments) pueden quedar
     // sobre el dashboard y interceptar los clicks a las tarjetas IR.
@@ -67,20 +70,6 @@ export class DashboardPage {
     const hist = new PrintHistoryPage(this.page);
     await hist.esperarCargada();
     return hist;
-  }
-
-  async irAAperturaCaja(): Promise<BoxOpeningPage> {
-    await clickCustom(this.irAperturaCaja);
-    const bo = new BoxOpeningPage(this.page);
-    await bo.esperarCargada();
-    return bo;
-  }
-
-  /** Verifica rápido si Facturación navega — señal de caja abierta. */
-  private async puedeFacturar(): Promise<boolean> {
-    await clickCustom(this.irFacturacion);
-    await this.page.waitForTimeout(4_000);
-    return this.page.url().includes('/pos-ui/invoice');
   }
 
   /**
@@ -143,17 +132,41 @@ export class DashboardPage {
    *     (POST /pos/v1/open → 204).
    *  3. Reintenta hasta 5 veces porque la caja puede quedar en
    *     estados intermedios (Angular guard tarda en refrescar).
+   *
+   * Deja el POS en el dashboard (lo usa globalSetup). Para entrar a facturar,
+   * `abrirFacturacionConCajaAbierta()` evita la vuelta al dashboard.
    */
   async asegurarCajaAbierta(): Promise<void> {
+    await this.entrarAFacturacionAbriendoCaja();
+    await this.goto();
+  }
+
+  /**
+   * Igual que `asegurarCajaAbierta()`, pero se queda en /pos-ui/invoice: la
+   * comprobación de caja abierta YA entra a Facturación, así que volver al
+   * dashboard y entrar de nuevo con `irAFacturacion()` solo costaba tiempo
+   * (goto con networkidle + 3 s + otro click). Lo usa el fixture `pos`.
+   */
+  async abrirFacturacionConCajaAbierta(): Promise<InvoicePage> {
+    await this.entrarAFacturacionAbriendoCaja();
+    const invoice = new InvoicePage(this.page);
+    await invoice.esperarCargada();
+    return invoice;
+  }
+
+  /** Bucle de apertura: termina con el POS en /pos-ui/invoice o lanza. */
+  private async entrarAFacturacionAbriendoCaja(): Promise<void> {
     for (let intento = 0; intento < 5; intento++) {
       await this.goto();
       await this.resolverBloqueos();
       await clickCustom(this.irFacturacion);
-      await this.page.waitForTimeout(5_000);
-      if (this.page.url().includes('/pos-ui/invoice')) {
-        await this.goto();
-        return;
-      }
+      // Antes 5 s fijos. Con la caja abierta, Facturación carga a ~0.3 s del
+      // click (trace 2026-12-14_11-55-52: GET sales/v1/suspended-transaction a
+      // +0.33 s). Con la caja cerrada no navega: se agotan los mismos 5 s de antes.
+      // El guard de Angular corre antes de cambiar la URL, así que /invoice ya es
+      // la ruta activada (y abrirFacturacionConCajaAbierta espera la carga).
+      await this.page.waitForURL(/\/pos-ui\/invoice/, { timeout: 5_000 }).catch(() => undefined);
+      if (this.page.url().includes('/pos-ui/invoice')) return;
       console.log(
         `[Dashboard] intento ${intento + 1}: Facturación no abrió (url=${this.page.url()}) → Apertura de Caja`,
       );

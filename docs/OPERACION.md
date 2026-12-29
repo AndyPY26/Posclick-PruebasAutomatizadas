@@ -55,7 +55,7 @@ El reemplazo por falta de stock solo aplica a carritos armados con `cargarCarrit
 
 **Rango de efectivo.** Los Casos 3, 6 y 7 cobran en efectivo y acotan el carrito al rango general `E2E_RANGO_EFECTIVO=min-max` (enteros, sin separador de miles; vacío → $1,000–$1,500, bajo el tope de $2,000 de D-07). Vale para todas las cajas (decisión QA 2026-12-14; antes `E2E_<centro>_RANGO_EFECTIVO`, que ya no se lee). En una caja con poco stock de artículos caros (082-104: unos $150 en total) ese rango es inalcanzable y esos casos fallan con "No se pudo armar un carrito entre $X y $Y". El Caso 5 (crédito) usa su propio rango, $500–$1,000.
 
-`InvoicePage.cargarCarritoConTope(min, max)` arma un carrito dentro de un rango sin conocer precios: agrega SKUs aleatorios del centro de a 1 unidad, lee el total real y quita el que se pasa del tope. **Si el pool se agota sin llegar al mínimo** (centro con pocos SKUs), sube la cantidad de un artículo ya cargado, empezando por el último, sin pasarse del tope; si el POS recorta la cantidad por stock, prueba con el anterior. Devuelve los items con su cantidad final:
+`InvoicePage.cargarCarritoConTope(min, max)` (algoritmo en `tests/support/carrito-con-tope.ts` desde 2026-12-21) arma un carrito dentro de un rango sin conocer precios: agrega SKUs aleatorios del centro de a 1 unidad, lee el total real y quita el que se pasa del tope. **Si el pool se agota sin llegar al mínimo** (centro con pocos SKUs), sube la cantidad de los artículos ya cargados con precio conocido, del más caro al más barato, sin pedir más unidades de las que informó `validate-stock` y sin pasarse del tope; si uno llega a su máximo sin alcanzar el mínimo, sigue con el próximo (desde 2026-12-18, `416647a`). Devuelve los items con su cantidad final:
 
 ```
 [cargarCarritoConTope] pool agotado bajo $1000 → subir cantidades
@@ -80,7 +80,7 @@ El POS de desarrollo pierde conexión a ratos (`configuration/v1/connection-stat
 |---|---|---|
 | Login (`LoginPage`) | Microsoft vacía la contraseña: *"Please enter your password"* | La reescribe y reintenta (3 veces) |
 | Login (`LoginPage`) | El POS solo ofrece *"Iniciar Sesión Local"* (sin conexión a la nube) | Recarga `/login` (3 veces); luego falla pidiendo revisar red y túneles |
-| Continuar a pago (`InvoicePage.continuar`) | *"No se pudo generar la transacción"* + *"Fuera de línea"* | Espera hasta 90 s a que vuelva en línea y reintenta (3 veces); la transacción fallida no queda registrada |
+| Continuar a pago (`InvoicePage.continuar`) | *"No se pudo generar la transacción"* + *"Fuera de línea"* | Espera hasta 90 s a que vuelva en línea y reintenta (3 intentos en total). Con el POS **en línea** (p. ej. 500 `DB_CONN_ERROR`) **no reintenta**: falla al primer intento con el mensaje del backend, porque reenviar la venta podría duplicarla (`transactionId` vacío, no idempotente). Pendiente de confirmar con backend si un POST fallido deja algo registrado |
 | Entrega futura (`DeliveryPage`) | El calendario de *"Fecha de entrega"* no se abre | Reintenta abrirlo; si el mes no tiene días habilitados, pasa al siguiente |
 
 Si estos mensajes se repiten, el problema es del servidor, no de la suite. *"Target page, context or browser has been closed"* al arrancar significa que se cerró la ventana de Chromium (p. ej. en `--headed`); basta con volver a correr.
