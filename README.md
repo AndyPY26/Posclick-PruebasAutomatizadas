@@ -46,6 +46,8 @@ e2e/
 ├── context.md             # fuente de verdad: selectores, trucos, estado, defectos
 ├── CLAUDE.md              # reglas no negociables para el asistente
 ├── sync.ps1               # copia el repo al servidor pos4-dev
+├── Plantilla - Casos de pruebas POSCLICK.ods  # registro de casos y corridas (§9)
+├── Plantilla Reporte de bugs.xlsx             # registro de defectos (§9)
 ├── docs/                  # arquitectura, operación, casos nuevos, acceso SSH
 ├── tools/                 # clean.mjs (borra evidencias) · report.mjs (abre el último reporte)
 ├── .claude/               # skills y el agente /caso-agent
@@ -53,7 +55,8 @@ e2e/
 │   ├── pos-flujos-avanzados.spec.ts  # los 7 casos: solo intención de negocio
 │   ├── fixtures/          # datos (skus.json, centros.ts, dataset.ts) + fixture `pos`
 │   ├── pages/             # Page Objects: una clase por pantalla; aquí viven los selectores
-│   ├── support/           # dom.ts (mañas de PrimeNG) · stock.ts (consulta de stock)
+│   ├── support/           # dom.ts (mañas de PrimeNG) · stock.ts y oferta.ts (consultas al backend)
+│   │                      #   sesion-api.ts · registro-skus.ts · carrito-con-tope.ts
 │   └── utils/             # explorar-skus: utilidad de datos, no es un caso
 └── evidencias/corridas/   # una carpeta por corrida: videos, traces, capturas, reporte (generado)
 ```
@@ -97,6 +100,7 @@ flowchart TD
 5. **Resultado:** video siempre; trace y captura solo en fallo. Si un caso falla, los siguientes
    del bloque serial quedan como skipped.
 6. **Cierre:** rojo → diagnóstico; verde → parche a `context.md` → firma QA.
+   En ambos casos se registra el resultado en las [plantillas](#registro-de-resultados-plantillas).
 
 Los SKUs que no existen o no tienen stock en la caja se descartan y reemplazan solos
 (detalle en [`docs/OPERACION.md`](./docs/OPERACION.md)).
@@ -203,8 +207,6 @@ Máximo 3 intentos; el permiso vale para **una** corrida. Entrada de ejemplo:
 
 ## 9. Evidencias y diagnóstico
 
-| Salida | Dónde | Cuándo |
-|---|---|---|
 Cada corrida tiene su carpeta `evidencias/corridas/<fecha_hora>/` (ej. `2026-12-10_15-42-07`):
 
 | Salida | Dentro de la carpeta de la corrida | Cuándo |
@@ -226,6 +228,29 @@ npm run clean                             # borra todas las corridas guardadas
 - Cada corrida imprime su semilla (`[dataset] semilla aleatoria N`); con `E2E_SEED=N` en el `.env`
   se repite el mismo carrito para reproducir un rojo.
 
+### Registro de resultados (plantillas)
+
+En la raíz hay dos plantillas para llevar en orden lo que se ejecuta y lo que falla:
+
+| Plantilla | Para qué | Cuándo se llena |
+|---|---|---|
+| [`Plantilla - Casos de pruebas POSCLICK.ods`](./Plantilla%20-%20Casos%20de%20pruebas%20POSCLICK.ods) | Diseño de los casos (TC-01…TC-07 = Casos 1…7), historial de corridas y resumen por caja | En cada ejecución |
+| [`Plantilla Reporte de bugs.xlsx`](./Plantilla%20Reporte%20de%20bugs.xlsx) | Un defecto por fila: pasos, esperado/actual, evidencia, severidad, prioridad, estado y arreglo | Cuando un rojo se confirma como defecto del POS |
+
+1. **Copia** las plantillas y trabaja sobre la copia; las de la raíz quedan como modelo.
+2. **Después de cada corrida**, en la plantilla de casos:
+   - hoja *Test Case*: resultado actual, resultado de prueba y comentarios;
+   - hoja *Historial de corridas*: una fila por caso, con fecha, caja, versión FE/BE, corrida y resultado
+     (borra antes la fila de ejemplo);
+   - hojas *Resumen*: las celdas grises son fórmulas, no se editan; las amarillas se llenan a mano.
+3. **Si salió rojo**, clasifícalo primero con `diagnosticar-fallo-pos`. Solo si la causa es **POS**, y no es
+   un defecto ya conocido (D-01…D-09 en [`context.md`](./context.md#estado-conocido)), va al reporte de bugs.
+   ENTORNO, DATO y SUITE se anotan solo en el historial.
+4. En *Evidencia*, indica la carpeta de la corrida (`evidencias/corridas/<fecha_hora>/`) y guarda aparte el
+   video o el trace: `npm run clean` los borra.
+
+Nunca escribas credenciales ni tramas en las plantillas; las cédulas van enmascaradas (`******1234`).
+
 ## 10. Dónde está el detalle
 
 | Documento | Contenido |
@@ -234,5 +259,7 @@ npm run clean                             # borra todas las corridas guardadas
 | [`docs/ARQUITECTURA.md`](./docs/ARQUITECTURA.md) | Capas, locators, TypeScript, guía de modificación |
 | [`docs/OPERACION.md`](./docs/OPERACION.md) | Centros, pool de SKUs, carrito con tope, fallas toleradas, `explorar-skus` |
 | [`docs/CASOS-NUEVOS.md`](./docs/CASOS-NUEVOS.md) | Casos nuevos: agente o a mano, prompt para copiar, flujo en dos vueltas, checklist |
+| [`Plantilla - Casos de pruebas POSCLICK.ods`](./Plantilla%20-%20Casos%20de%20pruebas%20POSCLICK.ods) | Plantilla: casos, historial de corridas y resúmenes por caja |
+| [`Plantilla Reporte de bugs.xlsx`](./Plantilla%20Reporte%20de%20bugs.xlsx) | Plantilla: registro de defectos |
 | [`docs/acceso-ssh.md`](./docs/acceso-ssh.md) | Llave SSH y alias `pos4-dev` |
 | [`CLAUDE.md`](./CLAUDE.md) | Reglas no negociables |
